@@ -146,7 +146,7 @@ runs:
 
     - name: Install Nix
       if: ${{ inputs.install-command == '' }}
-      uses: nixos/nix-installer-action@v1.0.0
+      uses: nixos/nix-installer-action@v1.1.0
       with:
         # authenticate github api calls so flake fetches (github: refs, the
         # nixpkgs registry, the niks3 install) get the 5000/hr token limit
