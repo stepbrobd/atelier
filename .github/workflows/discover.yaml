@@ -259,15 +259,20 @@ jobs:
           done
 
   Gate:
-    needs: Build
+    needs: [Discover, Build]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Require Builds
         shell: bash
         env:
-          RESULT: ${{ needs.Build.result }}
+          DISCOVER: ${{ needs.Discover.result }}
+          BUILD: ${{ needs.Build.result }}
+          # compared here as the matrix itself can be too long for a variable
+          EMPTY: ${{ needs.Discover.outputs.chunks == '[]' }}
         run: |
-          echo "build result ${RESULT}"
-          # skipped means the matrix was empty which is a pass
-          [ "$RESULT" = success ] || [ "$RESULT" = skipped ]
+          echo "discover result ${DISCOVER}, build result ${BUILD}, empty matrix ${EMPTY}"
+          # a failed discovery also skips the build, so a skipped
+          # build passes only when discovery succeeded with nothing to build
+          [ "$DISCOVER" = success ]
+          [ "$BUILD" = success ] || { [ "$BUILD" = skipped ] && [ "$EMPTY" = true ]; }
