@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -382,7 +383,9 @@ def test_stream_backend_drains_then_exits_on_sentinel(
     spool.write_text("/nix/store/aaa-x\n/nix/store/bbb-y\n")
     done.touch()
     sink = _Sink()
-    monkeypatch.setattr(stream.time, "sleep", lambda _: pytest.fail("loop did not exit"))
+    monkeypatch.setattr(
+        stream, "time", SimpleNamespace(sleep=lambda _: pytest.fail("loop did not exit"))
+    )
     stream_backend(sink, spool, done)
     assert sink.pushed == ["/nix/store/aaa-x", "/nix/store/bbb-y"]
 
@@ -395,7 +398,9 @@ def test_stream_backend_exits_when_setup_fails(
     spool.write_text("/nix/store/aaa-x\n")
     sink = _Sink(fail_setup=True)
     # no sentinel, the disabled backend must still return
-    monkeypatch.setattr(stream.time, "sleep", lambda _: pytest.fail("loop did not exit"))
+    monkeypatch.setattr(
+        stream, "time", SimpleNamespace(sleep=lambda _: pytest.fail("loop did not exit"))
+    )
     stream_backend(sink, spool, done)
     assert sink.pushed == []
     assert "Sink disabled" in capsys.readouterr().out
@@ -448,7 +453,7 @@ def test_stream_backend_streams_across_polls(
         elif len(ticks) > 5:
             pytest.fail("loop did not terminate")
 
-    monkeypatch.setattr(stream.time, "sleep", tick)
+    monkeypatch.setattr(stream, "time", SimpleNamespace(sleep=tick))
     stream_backend(sink, spool, done)
     assert sink.pushed == ["/nix/store/aaa-x", "/nix/store/bbb-y"]
     assert sink.setups == 1
