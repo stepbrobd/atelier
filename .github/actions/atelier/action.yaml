@@ -57,6 +57,20 @@ runs:
         set -euo pipefail
         bash -c "${PRE_INSTALL}"
 
+    - name: Allow Unprivileged User Namespaces (Linux)
+      # ubuntu 24.04 runners set kernel.apparmor_restrict_unprivileged_userns=1,
+      # which strips every capability from a user namespace an unconfined
+      # process creates, so a sandboxed check that maps itself to root in a new
+      # namespace (zram-generator's test_cases) gets EACCES on
+      # /proc/self/setgroups. the sysctl is absent on kernels without the patch
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+
     - name: Reclaim Disk Space (Linux)
       if: ${{ inputs.reclaim == 'true' && runner.os == 'Linux' }}
       uses: wimpysworld/nothing-but-nix@v12
