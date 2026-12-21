@@ -1,6 +1,6 @@
 [project]
 name = "atelier"
-version = "2026.1219.0"
+version = "2026.1221.0"
 description = "nix atelier ;)"
 readme = "readme.md"
 requires-python = ">=3.14"
