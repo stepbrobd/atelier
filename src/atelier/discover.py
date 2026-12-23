@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -34,6 +35,8 @@ from atelier.types import (
     Skipped,
 )
 
+_FLAKE_ID = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]*(?:/|$)")
+
 
 def _warn(message: str) -> None:
     print(f"::warning::{message}", file=sys.stderr)
@@ -49,7 +52,10 @@ def _flake_ref(flake: str, root: str) -> str:
         return flake
 
     parsed = urlsplit(flake)
-    if not parsed.scheme and "/" not in flake and flake not in (".", ".."):
+    # like nix, read a schemeless reference that opens with a flake id as
+    # indirect, ref and rev included (nixpkgs/nixos-unstable). anything else
+    # without a scheme is a path
+    if not parsed.scheme and _FLAKE_ID.match(flake):
         flake = f"flake:{flake}"
         parsed = urlsplit(flake)
     if parsed.scheme:

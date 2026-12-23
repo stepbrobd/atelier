@@ -202,6 +202,18 @@ def test_flake_ref_joins_root() -> None:
     assert _flake_ref("github:o/r", "nix&os") == "github:o/r?dir=nix%26os"
 
 
+def test_flake_ref_reads_an_id_with_a_ref_as_indirect() -> None:
+    # nix reads nixpkgs/nixos-unstable, like sub/dir, as an indirect reference
+    # rather than a relative path, and the root must become its dir parameter
+    assert _flake_ref("nixpkgs/nixos-unstable", "nixos") == (
+        "flake:nixpkgs/nixos-unstable?dir=nixos"
+    )
+    assert _flake_ref("./sub/dir", "nixos") == "./sub/dir/nixos"
+    assert _flake_ref("../up", "nixos") == "../up/nixos"
+    assert _flake_ref("..", "nixos") == "../nixos"
+    assert _flake_ref("~/flake", "nixos") == "~/flake/nixos"
+
+
 def test_flake_ref_rejects_existing_dir() -> None:
     with pytest.raises(ValueError, match="already contains a dir"):
         _flake_ref("github:o/r?dir=nixos", "nested")
