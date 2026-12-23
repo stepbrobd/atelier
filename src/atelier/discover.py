@@ -11,17 +11,22 @@ from atelier.rules import (
     included,
     matches,
     prunable_excludes,
+    resolve,
 )
 from atelier.types import (
     CONFIG_SETS,
+    DEFAULT_RECLAIM,
     DEFAULT_RUNNER,
     LEAF_SETS,
     MATRIX_CHUNK,
     PER_SYSTEM_SETS,
+    RECLAIM_LEVELS,
     RUNNERS,
     Cell,
     Chunk,
+    ConfigError,
     Job,
+    Reclaim,
     Rules,
     Skipped,
 )
@@ -29,6 +34,10 @@ from atelier.types import (
 
 def _warn(message: str) -> None:
     print(f"::warning::{message}", file=sys.stderr)
+
+
+def _notice(message: str) -> None:
+    print(f"::notice::{message}", file=sys.stderr)
 
 
 def _flake_ref(flake: str, root: str) -> str:
@@ -117,15 +126,98 @@ def _log_name(label: str) -> str:
     return f"log-{quote(label, safe='')}"
 
 
-def _cell(job: Job) -> Cell:
+def _cell(job: Job, runner: str, reclaim: Reclaim) -> Cell:
     return Cell(
         system=job.system,
-        runner=RUNNERS.get(job.system, DEFAULT_RUNNER),
+        runner=runner,
+        reclaim=reclaim,
         label=job.path,
         installable=job.installable,
         error=nix.clean_error(job.error or ""),
         log=_log_name(job.path),
     )
+
+
+def _failure_cell(job: Job) -> Cell:
+    # an eval failure cell only prints its error and never sets nix up, so it
+    # keeps the standard runner and reclaims nothing whatever settings match
+    return _cell(job, RUNNERS.get(job.system, DEFAULT_RUNNER), Reclaim.OFF)
+
+
+def _execution(
+    job: Job,
+    runner: str | None,
+    reclaim: Reclaim | None,
+    allowed: frozenset[tuple[str, str]],
+) -> tuple[str, Reclaim]:
+    """The runner and reclaim level of a buildable job from its resolved fields.
+
+    An unset runner is the system's standard runner. Any other label must be
+    authorized for the job's system. An unset reclaim is the system default on
+    the standard runner and off on a custom one. Raises ``ConfigError`` naming
+    every problem.
+    """
+    # a buildable job carries its derivation's system, which selection checked
+    # against the effective systems, all of which have a runner, so a missing
+    # mapping is a bug rather than a rule file mistake
+    standard = RUNNERS[job.system]
+    chosen = standard if runner is None else runner
+    custom = chosen != standard
+    problems: list[str] = []
+    if custom and (job.system, chosen) not in allowed:
+        problems.append(
+            f"Runner {chosen} for {job.path} is not authorized for {job.system}, "
+            f"list it under {job.system} in ATELIER_RUNNERS"
+        )
+    if reclaim is None:
+        reclaim = Reclaim.OFF if custom else DEFAULT_RECLAIM[job.system]
+    supported = RECLAIM_LEVELS[job.system]
+    if reclaim not in supported:
+        levels = ", ".join(sorted(level.value for level in supported))
+        problems.append(
+            f"Reclaim {reclaim} for {job.path} is not supported on {job.system}, "
+            f"which supports {levels}"
+        )
+    if problems:
+        raise ConfigError("\n".join(problems))
+    return chosen, reclaim
+
+
+def _build_cells(
+    jobs: Sequence[Job],
+    rules: Rules,
+    allowed: frozenset[tuple[str, str]],
+    standard_runners: bool,
+) -> list[Cell]:
+    """Build cells for buildable jobs, failing on any settings problem.
+
+    Every job is checked before raising, so one run reports every problem.
+    `standard_runners` drops resolved runners in favor of each system's
+    standard runner, which keeps reclaim settings but changes the default of an
+    unset reclaim to the standard runner's.
+    """
+    cells: list[Cell] = []
+    problems: list[str] = []
+    replaced = 0
+    for job in jobs:
+        try:
+            resolved = resolve(job.path, rules)
+            runner = resolved.runner
+            if standard_runners and runner is not None:
+                if runner != RUNNERS[job.system]:
+                    replaced += 1
+                runner = None
+            cells.append(_cell(job, *_execution(job, runner, resolved.reclaim, allowed)))
+        except ConfigError as err:
+            problems.extend(str(err).splitlines())
+    if problems:
+        raise ConfigError("\n".join(sorted(problems)))
+    if replaced:
+        _notice(
+            f"Custom runners are disabled for this run, {replaced} cell(s) "
+            "build on their system's standard runner instead"
+        )
+    return cells
 
 
 def _skip(job: Job) -> Skipped:
@@ -156,6 +248,8 @@ def discover(
     only: str | None,
     workers: int,
     flake: str = ".",
+    allowed: frozenset[tuple[str, str]] = frozenset(),
+    standard_runners: bool = False,
 ) -> tuple[list[Chunk], list[Skipped]]:
     """Evaluate the flake and split discovered attrs into build chunks and skips.
 
@@ -165,6 +259,12 @@ def discover(
     skipped too, so no runner builds or re-pushes it. Manual excludes are dropped
     before either. ``rules.root`` points evaluation and every installable at the
     subdirectory holding flake.nix, so the flake need not sit at the checkout root.
+
+    ``rules.settings`` apply to the buildable attrs alone, after selection, so
+    they choose a cell's runner and reclaim level but never which attrs build.
+    `allowed` holds the ``(system, label)`` pairs a custom runner must match.
+    Raises ``ConfigError`` when a buildable attr's settings conflict, name an
+    unauthorized runner, or name a reclaim level its system lacks.
     """
     effective = _effective_systems(rules, enabled_systems)
     per_system, configs, leaves = _output_sets(rules)
@@ -202,7 +302,10 @@ def discover(
         for pattern in rules.exclude
     ]
 
-    cells = [_cell(job) for job in (*buildable, *genuine)]
+    cells = [
+        *_build_cells(buildable, rules, allowed, standard_runners),
+        *(_failure_cell(job) for job in genuine),
+    ]
     return _chunks(cells), [
         *(_skip(job) for job in skipped),
         *(_cached_skip(job) for job in cached),

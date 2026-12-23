@@ -1,20 +1,21 @@
 import json
+from typing import Any
 
 import pytest
 
 from atelier import nix
 from atelier.discover import (
     _cached_skip,
-    _cell,
     _chunks,
     _effective_systems,
+    _failure_cell,
     _flake_ref,
     _log_name,
     _output_sets,
     _selected,
     discover,
 )
-from atelier.types import Cell, Job, Rules
+from atelier.types import MATRIX_CHUNK, Cell, ConfigError, Job, Reclaim, Rules, Settings
 
 _ALL = Rules(
     systems=("x86_64-linux", "aarch64-linux", "aarch64-darwin"), include=(), exclude=()
@@ -80,15 +81,24 @@ def test_config_eval_failure_without_system_is_kept() -> None:
 
 
 def test_cell_uses_default_runner_when_system_unknown() -> None:
-    cell = _cell(Job("nixosConfigurations.baldy", "", "", "boom"))
+    cell = _failure_cell(Job("nixosConfigurations.baldy", "", "", "boom"))
     assert cell.runner == "ubuntu-latest"
+    assert cell.reclaim == Reclaim.OFF
     assert cell.installable == ""
     assert cell.error
 
 
 def _cells(count: int) -> list[Cell]:
     return [
-        Cell("x86_64-linux", "ubuntu-latest", f"p{i}", f".#p{i}", "", f"log-p{i}")
+        Cell(
+            "x86_64-linux",
+            "ubuntu-latest",
+            Reclaim.RAMPAGE,
+            f"p{i}",
+            f".#p{i}",
+            "",
+            f"log-p{i}",
+        )
         for i in range(count)
     ]
 
@@ -273,3 +283,348 @@ def test_chunks_split_at_256() -> None:
     assert [chunk.name for chunk in chunks] == ["Build 1", "Build 2"]
     assert len(json.loads(chunks[0].cells)["include"]) == 256
     assert len(json.loads(chunks[1].cells)["include"]) == 1
+
+
+def _obj(
+    path: str, *, status: str = "notBuilt", error: str | None = None
+) -> dict[str, Any]:
+    """A nix-eval-jobs object for a per system attribute ``<set>.<sys>.<rest>``."""
+    set_name, system, *rest = path.split(".")
+    obj: dict[str, Any] = {"attrPath": [f"{set_name}.{system}", *rest]}
+    if error is None:
+        obj |= {
+            "drvPath": f"/nix/store/{rest[-1]}.drv",
+            "system": system,
+            "cacheStatus": status,
+        }
+    else:
+        obj["error"] = error
+    return obj
+
+
+_SYSTEMS = ("x86_64-linux", "aarch64-linux", "aarch64-darwin")
+
+
+def _settings(*pairs: tuple[str, Settings]) -> tuple[tuple[str, Settings], ...]:
+    return tuple(sorted(pairs, key=lambda pair: pair[0]))
+
+
+def _rules(
+    *pairs: tuple[str, Settings],
+    include: tuple[str, ...] = ("packages.*.*", "checks.*.*"),
+    exclude: tuple[str, ...] = (),
+) -> Rules:
+    return Rules(
+        systems=_SYSTEMS, include=include, exclude=exclude, settings=_settings(*pairs)
+    )
+
+
+def _discover(
+    monkeypatch: pytest.MonkeyPatch,
+    objects: list[dict[str, Any]],
+    rules: Rules,
+    **kwargs: Any,
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Run discovery over canned objects, returning matrix cells and skip labels."""
+    monkeypatch.setattr(nix, "evaluate", lambda *_args, **_kwargs: objects)
+    chunks, skipped = discover(rules, [], None, 2, **kwargs)
+    cells: list[dict[str, str]] = [
+        c for chunk in chunks for c in json.loads(chunk.cells)["include"]
+    ]
+    return cells, [skip.label for skip in skipped]
+
+
+def _by_label(cells: list[dict[str, str]]) -> dict[str, tuple[str, str]]:
+    return {c["label"]: (c["runner"], c["reclaim"]) for c in cells}
+
+
+def test_unconfigured_cells_keep_standard_runner_and_reclaim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # no settings table must reproduce the historical matrix: the per system
+    # runner map, rampage on linux and the darwin cleanup on darwin
+    objects = [_obj(f"packages.{system}.hello") for system in _SYSTEMS]
+    cells, _skipped = _discover(monkeypatch, objects, _rules())
+    assert _by_label(cells) == {
+        "packages.x86_64-linux.hello": ("ubuntu-24.04", "rampage"),
+        "packages.aarch64-linux.hello": ("ubuntu-24.04-arm", "rampage"),
+        "packages.aarch64-darwin.hello": ("macos-latest", "purge"),
+    }
+
+
+def test_settings_choose_reclaim_on_standard_runners(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = [
+        _obj("packages.x86_64-linux.a"),
+        _obj("packages.aarch64-linux.b"),
+        _obj("packages.aarch64-darwin.c"),
+        _obj("checks.x86_64-linux.integration-net"),
+        _obj("checks.x86_64-linux.unit"),
+    ]
+    rules = _rules(
+        ("packages.*-linux.*", Settings(reclaim=Reclaim.HOLSTER)),
+        ("packages.aarch64-darwin.*", Settings(reclaim=Reclaim.OFF)),
+        ("checks.x86_64-linux.integration-*", Settings(reclaim=Reclaim.CLEAVE)),
+    )
+    cells, _skipped = _discover(monkeypatch, objects, rules)
+    assert _by_label(cells) == {
+        "packages.x86_64-linux.a": ("ubuntu-24.04", "holster"),
+        "packages.aarch64-linux.b": ("ubuntu-24.04-arm", "holster"),
+        "packages.aarch64-darwin.c": ("macos-latest", "off"),
+        "checks.x86_64-linux.integration-net": ("ubuntu-24.04", "cleave"),
+        "checks.x86_64-linux.unit": ("ubuntu-24.04", "rampage"),
+    }
+
+
+def test_nested_attributes_resolve_against_the_full_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = [
+        _obj("legacyPackages.x86_64-linux.caddy"),
+        _obj("legacyPackages.x86_64-linux.ocamlPackages.dune"),
+        _obj("legacyPackages.aarch64-linux.rocqPackages.iris.core"),
+    ]
+    rules = _rules(
+        # a bare * spans one segment, so only the top level package matches
+        ("legacyPackages.*.*", Settings(reclaim=Reclaim.CARVE)),
+        # ** spans the nested scopes on every linux system. it also matches zero
+        # segments, so the scope and member segments keep it off top level
+        # packages, which would otherwise make it conflict with the glob above
+        ("legacyPackages.*-linux.*.*.**", Settings(reclaim=Reclaim.HOLSTER)),
+        include=("legacyPackages.*.**",),
+    )
+    cells, _skipped = _discover(monkeypatch, objects, rules)
+    assert _by_label(cells) == {
+        "legacyPackages.x86_64-linux.caddy": ("ubuntu-24.04", "carve"),
+        "legacyPackages.x86_64-linux.ocamlPackages.dune": ("ubuntu-24.04", "holster"),
+        "legacyPackages.aarch64-linux.rocqPackages.iris.core": (
+            "ubuntu-24.04-arm",
+            "holster",
+        ),
+    }
+
+
+def test_unauthorized_custom_runner_fails_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = [_obj("packages.x86_64-linux.example")]
+    rules = _rules(("packages.x86_64-linux.example", Settings(runner="big-x64")))
+    with pytest.raises(ConfigError) as err:
+        _discover(monkeypatch, objects, rules)
+    assert str(err.value) == (
+        "Runner big-x64 for packages.x86_64-linux.example is not authorized for "
+        "x86_64-linux, list it under x86_64-linux in ATELIER_RUNNERS"
+    )
+
+
+def test_authorized_custom_runner_defaults_reclaim_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = [
+        _obj("packages.x86_64-linux.example"),
+        _obj("packages.x86_64-linux.other"),
+    ]
+    rules = _rules(
+        ("packages.x86_64-linux.example", Settings(runner="big-x64")),
+        ("packages.x86_64-linux.other", Settings(runner="big-x64", reclaim=Reclaim.CARVE)),
+    )
+    allowed = frozenset({("x86_64-linux", "big-x64")})
+    cells, _skipped = _discover(monkeypatch, objects, rules, allowed=allowed)
+    assert _by_label(cells) == {
+        "packages.x86_64-linux.example": ("big-x64", "off"),
+        "packages.x86_64-linux.other": ("big-x64", "carve"),
+    }
+
+
+def test_custom_runner_is_authorized_per_system(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a label allowed for x86_64-linux must not carry aarch64-linux cells, since
+    # the runner's architecture would not match the cell's nix system
+    objects = [_obj("packages.x86_64-linux.a"), _obj("packages.aarch64-linux.a")]
+    rules = _rules(("packages.*-linux.a", Settings(runner="big-x64")))
+    allowed = frozenset({("x86_64-linux", "big-x64")})
+    with pytest.raises(ConfigError, match=r"^Runner big-x64 for packages\.aarch64"):
+        _discover(monkeypatch, objects, rules, allowed=allowed)
+
+
+def test_standard_runner_label_needs_no_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # naming the system's own standard runner is not a custom runner, so it
+    # keeps the standard reclaim default
+    objects = [_obj("packages.x86_64-linux.a")]
+    rules = _rules(("packages.*.*", Settings(runner="ubuntu-24.04")))
+    cells, _skipped = _discover(monkeypatch, objects, rules)
+    assert _by_label(cells) == {"packages.x86_64-linux.a": ("ubuntu-24.04", "rampage")}
+
+
+@pytest.mark.parametrize(
+    ("path", "level"),
+    [
+        ("packages.aarch64-darwin.a", Reclaim.RAMPAGE),
+        ("packages.aarch64-darwin.a", Reclaim.HOLSTER),
+        ("packages.x86_64-linux.a", Reclaim.PURGE),
+    ],
+)
+def test_reclaim_level_must_exist_on_the_system(
+    monkeypatch: pytest.MonkeyPatch, path: str, level: Reclaim
+) -> None:
+    rules = _rules(("packages.*.*", Settings(reclaim=level)))
+    with pytest.raises(ConfigError, match=f"^Reclaim {level} for {path} is not supported"):
+        _discover(monkeypatch, [_obj(path)], rules)
+
+
+def test_every_settings_problem_is_reported_in_one_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = [
+        _obj("packages.x86_64-linux.b"),
+        _obj("packages.aarch64-darwin.a"),
+        _obj("packages.x86_64-linux.a"),
+    ]
+    rules = _rules(
+        ("packages.*.*", Settings(reclaim=Reclaim.RAMPAGE)),
+        ("packages.*.b", Settings(reclaim=Reclaim.OFF)),
+        ("packages.x86_64-linux.a", Settings(runner="big-x64")),
+    )
+    with pytest.raises(ConfigError) as err:
+        _discover(monkeypatch, objects, rules)
+    assert str(err.value).splitlines() == [
+        (
+            "Conflicting reclaim for packages.x86_64-linux.b: "
+            "packages.*.* sets rampage, packages.*.b sets off"
+        ),
+        (
+            "Reclaim rampage for packages.aarch64-darwin.a is not supported on "
+            "aarch64-darwin, which supports off, purge"
+        ),
+        (
+            "Runner big-x64 for packages.x86_64-linux.a is not authorized for "
+            "x86_64-linux, list it under x86_64-linux in ATELIER_RUNNERS"
+        ),
+    ]
+
+
+def test_standard_runners_override_runner_settings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # a fork pull request gets no ATELIER_RUNNERS, so its cells build on the
+    # standard runners. an unset reclaim takes the standard runner's default,
+    # an explicit one is kept
+    objects = [
+        _obj("packages.x86_64-linux.a"),
+        _obj("packages.x86_64-linux.b"),
+        _obj("packages.x86_64-linux.c"),
+    ]
+    rules = _rules(
+        ("packages.x86_64-linux.a", Settings(runner="big-x64")),
+        ("packages.x86_64-linux.b", Settings(runner="big-x64", reclaim=Reclaim.OFF)),
+    )
+    cells, _skipped = _discover(monkeypatch, objects, rules, standard_runners=True)
+    assert _by_label(cells) == {
+        "packages.x86_64-linux.a": ("ubuntu-24.04", "rampage"),
+        "packages.x86_64-linux.b": ("ubuntu-24.04", "off"),
+        "packages.x86_64-linux.c": ("ubuntu-24.04", "rampage"),
+    }
+    assert "2 cell(s) build on their system's standard runner" in capsys.readouterr().err
+
+
+def test_standard_runners_still_reject_conflicts(monkeypatch: pytest.MonkeyPatch) -> None:
+    objects = [_obj("packages.x86_64-linux.a")]
+    rules = _rules(
+        ("packages.*.*", Settings(runner="one")),
+        ("packages.*.a", Settings(runner="two")),
+    )
+    with pytest.raises(ConfigError, match=r"^Conflicting runner"):
+        _discover(monkeypatch, objects, rules, standard_runners=True)
+
+
+def test_settings_leave_cached_jobs_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a cached attr is skipped before settings resolve, so even an invalid
+    # setting for it neither builds it nor fails the run
+    objects = [_obj("packages.x86_64-linux.done", status="cached")]
+    rules = _rules(
+        ("packages.*.*", Settings(runner="unauthorized", reclaim=Reclaim.PURGE)),
+        ("packages.*.done", Settings(reclaim=Reclaim.OFF)),
+    )
+    cells, skipped = _discover(monkeypatch, objects, rules)
+    assert cells == []
+    assert skipped == ["packages.x86_64-linux.done"]
+
+
+def test_settings_leave_evaluation_failures_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a genuine eval failure keeps its error cell on the standard runner with
+    # nothing to reclaim, and an expected failure stays a skipped check
+    objects = [
+        _obj("packages.x86_64-linux.bad", error="error: syntax error, unexpected"),
+        _obj("packages.aarch64-linux.old", error="error: Package is marked as broken"),
+    ]
+    rules = _rules(
+        ("packages.*.*", Settings(runner="unauthorized", reclaim=Reclaim.PURGE)),
+    )
+    cells, skipped = _discover(monkeypatch, objects, rules)
+    assert len(cells) == 1
+    assert (cells[0]["label"], cells[0]["runner"], cells[0]["reclaim"]) == (
+        "packages.x86_64-linux.bad",
+        "ubuntu-24.04",
+        "off",
+    )
+    assert cells[0]["installable"] == ""
+    assert "syntax error" in cells[0]["error"]
+    assert skipped == ["packages.aarch64-linux.old"]
+
+
+def test_settings_never_change_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    # settings that match excluded, unincluded, cached and broken attrs, plus
+    # every buildable one, must leave the built and skipped sets unchanged
+    objects = [
+        _obj("packages.x86_64-linux.a"),
+        _obj("packages.x86_64-linux.a"),  # duplicate, deduplicated
+        _obj("packages.x86_64-linux.spotify"),  # excluded
+        _obj("packages.x86_64-linux.done", status="cached"),
+        _obj("packages.aarch64-linux.old", error="error: Package is marked as broken"),
+        _obj("devShells.x86_64-linux.default"),  # not included
+        _obj("packages.riscv64-linux.a"),  # not an effective system
+    ]
+    plain = _rules(exclude=("packages.*.spotify",))
+    configured = _rules(
+        ("**", Settings(reclaim=Reclaim.OFF)),
+        ("packages.*.spotify", Settings(reclaim=Reclaim.HOLSTER)),
+        ("devShells.*.*", Settings(reclaim=Reclaim.CARVE)),
+        exclude=("packages.*.spotify",),
+    )
+    base_cells, base_skipped = _discover(monkeypatch, objects, plain)
+    cells, skipped = _discover(monkeypatch, objects, configured)
+    assert [c["label"] for c in cells] == [c["label"] for c in base_cells]
+    assert [c["label"] for c in cells] == ["packages.x86_64-linux.a"]
+    assert skipped == base_skipped
+    assert cells[0]["reclaim"] == "off"
+
+
+def test_chunked_matrix_carries_runner_and_reclaim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = [_obj(f"packages.x86_64-linux.p{i:03}") for i in range(MATRIX_CHUNK + 1)]
+    rules = _rules(
+        ("packages.*.*", Settings(reclaim=Reclaim.CLEAVE)),
+        (f"packages.x86_64-linux.p{MATRIX_CHUNK:03}", Settings(runner="big-x64")),
+    )
+    monkeypatch.setattr(nix, "evaluate", lambda *_args, **_kwargs: objects)
+    allowed = frozenset({("x86_64-linux", "big-x64")})
+    chunks, _skipped = discover(rules, [], None, 2, allowed=allowed)
+    assert [chunk.name for chunk in chunks] == ["Build 1", "Build 2"]
+    first, second = (json.loads(chunk.cells)["include"] for chunk in chunks)
+    assert len(first) == MATRIX_CHUNK
+    assert {(c["runner"], c["reclaim"]) for c in first} == {("ubuntu-24.04", "cleave")}
+    # the literal overrides the runner only, the glob still sets reclaim
+    assert second == [
+        {
+            "system": "x86_64-linux",
+            "runner": "big-x64",
+            "reclaim": "cleave",
+            "label": f"packages.x86_64-linux.p{MATRIX_CHUNK:03}",
+            "installable": f".#packages.x86_64-linux.p{MATRIX_CHUNK:03}",
+            "error": "",
+            "log": f"log-packages.x86_64-linux.p{MATRIX_CHUNK:03}",
+        }
+    ]

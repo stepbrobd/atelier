@@ -25,6 +25,30 @@ class Reclaim(StrEnum):
     PURGE = "purge"
 
 
+_LINUX_RECLAIM: Final[frozenset[Reclaim]] = frozenset({
+    Reclaim.OFF,
+    Reclaim.HOLSTER,
+    Reclaim.CARVE,
+    Reclaim.CLEAVE,
+    Reclaim.RAMPAGE,
+})
+
+# reclaim levels a system's runners support, keyed like RUNNERS
+RECLAIM_LEVELS: Final[dict[str, frozenset[Reclaim]]] = {
+    "x86_64-linux": _LINUX_RECLAIM,
+    "aarch64-linux": _LINUX_RECLAIM,
+    "aarch64-darwin": frozenset({Reclaim.OFF, Reclaim.PURGE}),
+}
+
+# reclaim level of a cell on its system's standard runner when no setting
+# names one. a custom runner defaults to Reclaim.OFF instead, since the
+# destructive levels assume a disposable github hosted image
+DEFAULT_RECLAIM: Final[dict[str, Reclaim]] = {
+    "x86_64-linux": Reclaim.RAMPAGE,
+    "aarch64-linux": Reclaim.RAMPAGE,
+    "aarch64-darwin": Reclaim.PURGE,
+}
+
 # runner for a cell whose system is unknown, e.g. a config that failed to
 # evaluate so nix-eval-jobs produced no derivation and thus no system
 # such a cell only prints the eval error, so any runner works
@@ -158,10 +182,14 @@ class Job:
 class Cell:
     """
     A single build matrix cell, rendered as its own check run.
+
+    `reclaim` is the level the composite action applies before installing Nix,
+    ``off`` for an evaluation failure cell, which never sets Nix up.
     """
 
     system: str
     runner: str
+    reclaim: Reclaim
     label: str
     installable: str
     error: str
