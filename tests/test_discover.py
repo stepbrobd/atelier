@@ -571,16 +571,40 @@ def test_a_conflict_does_not_hide_the_other_field(
 
 
 def test_settings_leave_cached_jobs_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
-    # a cached attr is skipped before settings resolve, so even an invalid
-    # setting for it neither builds it nor fails the run
+    # a valid setting never turns a cached attr into a build
     objects = [_obj("packages.x86_64-linux.done", status="cached")]
-    rules = _rules(
-        ("packages.*.*", Settings(runner="unauthorized", reclaim=Reclaim.PURGE)),
-        ("packages.*.done", Settings(reclaim=Reclaim.OFF)),
-    )
+    rules = _rules(("packages.*.*", Settings(reclaim=Reclaim.OFF)))
     cells, skipped = _discover(monkeypatch, objects, rules)
     assert cells == []
     assert skipped == ["packages.x86_64-linux.done"]
+
+
+def test_settings_of_cached_jobs_are_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a bad setting used to pass while its attr stayed cached, then fail an
+    # unrelated later run once a dependency bump made the attr build
+    objects = [
+        _obj("packages.x86_64-linux.done", status="cached"),
+        _obj("packages.x86_64-linux.new"),
+    ]
+    rules = _rules(("packages.*.done", Settings(runner="unauthorized")))
+    with pytest.raises(ConfigError, match=r"^Runner unauthorized for packages\.x86_64-linux\.done"):
+        _discover(monkeypatch, objects, rules)
+    allowed = frozenset({("x86_64-linux", "unauthorized")})
+    cells, skipped = _discover(monkeypatch, objects, rules, allowed=allowed)
+    assert [c["label"] for c in cells] == ["packages.x86_64-linux.new"]
+    assert skipped == ["packages.x86_64-linux.done"]
+
+
+def test_standard_runners_count_only_moved_builds(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    objects = [
+        _obj("packages.x86_64-linux.done", status="cached"),
+        _obj("packages.x86_64-linux.new"),
+    ]
+    rules = _rules(("packages.*.*", Settings(runner="big-x64")))
+    _discover(monkeypatch, objects, rules, standard_runners=True)
+    assert "1 cell(s) build on their system's standard runner" in capsys.readouterr().err
 
 
 def test_settings_leave_evaluation_failures_alone(monkeypatch: pytest.MonkeyPatch) -> None:

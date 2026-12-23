@@ -203,9 +203,11 @@ pattern as one key, since TOML reads unquoted dots as nested tables.
 Settings decide where and how a cell runs, never what builds. Inclusion,
 exclusion, pruning before evaluation, deduplication, cache skips, the `attr` and
 system inputs and skipped checks behave exactly as without them. Settings apply
-to attributes that evaluated, were selected and are not cached. An evaluation
-failure cell only reports the error, on its system's standard runner, or on
-`ubuntu-latest` for a host whose evaluation failed before it named a system.
+to attributes that evaluated, were selected and are not cached. A cached
+attribute's settings are checked all the same, which reports a bad one in the
+change that adds it. An evaluation failure cell only reports the error, on its
+system's standard runner, or on `ubuntu-latest` for a host whose evaluation
+failed before it named a system.
 
 Each field resolves on its own, which lets one pattern set the runner and
 another the reclaim level of the same attribute:
@@ -232,7 +234,8 @@ dispatching any build, and Gate with it, when:
 A malformed setting stops discovery at the first one and names its pattern.
 Every other problem is reported in the same run, each as its own error
 annotation naming the attribute and the field, plus each pattern and value for a
-conflict. A cached or skipped attribute is checked only once it needs building.
+conflict. An attribute skipped for its evaluation error has no settings to
+check.
 
 #### Reclaim levels
 

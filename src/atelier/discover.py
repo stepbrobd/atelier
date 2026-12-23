@@ -208,11 +208,15 @@ def _build_cells(
     rules: Rules,
     allowed: frozenset[tuple[str, str]],
     standard_runners: bool,
+    cached: Sequence[Job] = (),
 ) -> list[Cell]:
     """Build cells for buildable jobs, failing on any settings problem.
 
     Every job is checked before raising, and one run reports every problem. A
     conflicting field counts as unset while the job's other field is checked.
+    `cached` jobs are checked the same way and build no cell, which reports a
+    bad setting in the run that adds it rather than in whichever later run
+    first needs to build the attribute.
     `standard_runners` drops resolved runners in favor of each system's
     standard runner, which keeps reclaim settings but changes the default of an
     unset reclaim to the standard runner's.
@@ -220,18 +224,21 @@ def _build_cells(
     cells: list[Cell] = []
     problems: list[str] = []
     replaced = 0
-    for job in jobs:
+    for job, builds in [*((j, True) for j in jobs), *((j, False) for j in cached)]:
         resolved, conflicts = resolve(job.path, rules)
         problems.extend(conflicts)
         runner = resolved.runner
         if standard_runners and runner is not None:
-            if runner != RUNNERS[job.system]:
+            if builds and runner != RUNNERS[job.system]:
                 replaced += 1
             runner = None
         try:
-            cells.append(_cell(job, *_execution(job, runner, resolved.reclaim, allowed)))
+            cell = _cell(job, *_execution(job, runner, resolved.reclaim, allowed))
         except ConfigError as err:
             problems.extend(str(err).splitlines())
+            continue
+        if builds:
+            cells.append(cell)
     if problems:
         raise ConfigError("\n".join(sorted(problems)))
     if replaced:
@@ -285,8 +292,9 @@ def discover(
     ``rules.settings`` apply to the buildable attrs alone, after selection.
     They choose a cell's runner and reclaim level, never which attrs build.
     `allowed` holds the ``(system, label)`` pairs a custom runner must match.
-    Raises ``ConfigError`` when a buildable attr's settings conflict, name an
-    unauthorized runner, or name a reclaim level its system lacks.
+    Raises ``ConfigError`` when a buildable or cached attr's settings
+    conflict, name an unauthorized runner, or name a reclaim level its system
+    lacks.
     """
     effective = _effective_systems(rules, enabled_systems)
     per_system, configs, leaves = _output_sets(rules)
@@ -328,7 +336,7 @@ def discover(
     # in the same chunk, and its check under the same name, from run to run
     cells = sorted(
         [
-            *_build_cells(buildable, rules, allowed, standard_runners),
+            *_build_cells(buildable, rules, allowed, standard_runners, cached),
             *(_failure_cell(job) for job in genuine),
         ],
         key=lambda cell: (cell.label, cell.system),
