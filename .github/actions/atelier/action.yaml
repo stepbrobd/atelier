@@ -52,6 +52,12 @@ runs:
         case "${RUNNER_OS}:${RECLAIM}" in
           Linux:off | Linux:holster | Linux:carve | Linux:cleave | Linux:rampage) ;;
           macOS:off | macOS:purge) ;;
+          *:)
+            # composite actions do not enforce required inputs, and a build
+            # cell from an atelier tool older than this action carries none
+            echo "::error::The reclaim input is required, use off, holster, carve, cleave or rampage on Linux and off or purge on macOS"
+            exit 1
+            ;;
           *)
             printf '::error::Reclaim level %q is not supported on %s, use off, holster, carve, cleave or rampage on Linux and off or purge on macOS\n' "${RECLAIM}" "${RUNNER_OS}"
             exit 1
@@ -152,11 +158,31 @@ runs:
         # issue 18.
         #
         # the pull cache is read from the rule file (the same substituters that
-        # drive discovery's cache-status check) and injected here
+        # drive discovery's cache-status check) and injected here. the rule
+        # file comes from the commit under test, and the installer pastes this
+        # output into a double quoted script. its entries therefore pass the
+        # checks discovery applies, and a rule file that cannot be read fails
+        # the cell rather than silently dropping its caches
         subs=""
         keys=""
         if [ -f "${RULES}" ]; then
-          parsed="$(python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); print(" ".join(d.get("substituters") or [])); print(" ".join(d.get("trusted-public-keys") or []))' "${RULES}" 2>/dev/null || true)"
+          parsed="$(python3 - "${RULES}" <<'PY'
+        import sys, tomllib
+        with open(sys.argv[1], "rb") as f:
+            data = tomllib.load(f)
+        for key in ("substituters", "trusted-public-keys"):
+            entries = data.get(key, [])
+            if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+                sys.exit(f"Rule file key {key} must be a list of strings")
+            for entry in entries:
+                if not entry or not entry.isprintable() or any(c.isspace() or c in '"\\`$#' for c in entry):
+                    sys.exit(f"Rule file {key} entry {entry!r} cannot be written to nix.conf")
+            print(" ".join(entries))
+        PY
+          )" || {
+            echo "::error::Could not read substituters and trusted-public-keys from ${RULES}, the log above says why (reading it needs python3 3.11 or newer)"
+            exit 1
+          }
           subs="$(printf '%s' "${parsed}" | sed -n '1p')"
           keys="$(printf '%s' "${parsed}" | sed -n '2p')"
         fi
