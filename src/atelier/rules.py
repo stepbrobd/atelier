@@ -23,6 +23,15 @@ from atelier.types import (
 
 _GLOB_CHARS = frozenset("*?[]")
 _SETTING_FIELDS = frozenset({"runner", "reclaim"})
+_KEYS = frozenset({
+    "systems",
+    "include",
+    "exclude",
+    "substituters",
+    "trusted-public-keys",
+    "root",
+    "settings",
+})
 # characters a cache entry must not hold. the composite action writes these
 # entries into nix.conf, where whitespace separates values and # starts a
 # comment, through an installer that pastes them into a double quoted script
@@ -139,8 +148,15 @@ def _build(data: dict[str, Any]) -> Rules:
     The official cache is always folded into ``substituters`` (a set, so a user
     who also lists it does not duplicate it), so cache-status checks work even
     when the rule file names no cache of its own. A system listed twice is
-    kept once. Raises ``ConfigError`` on a key of the wrong type or value.
+    kept once. Raises ``ConfigError`` on an unknown key, which is most often a
+    misspelled one, and on a key of the wrong type or value.
     """
+    unknown = sorted(set(data) - _KEYS)
+    if unknown:
+        raise ConfigError(
+            f"Rule file has unknown key {', '.join(unknown)}, "
+            f"the keys are {', '.join(sorted(_KEYS))}"
+        )
     return Rules(
         systems=tuple(dict.fromkeys(_strings(data, "systems", DEFAULT_SYSTEMS))),
         include=_strings(data, "include", DEFAULT_INCLUDE),

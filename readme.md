@@ -55,7 +55,8 @@ Known limitations:
 
 `atelier.toml` is itself optional, as are all of its keys. A missing rule file
 (or an omitted key) falls back to the defaults below, so a repository with no
-`atelier.toml` at all builds the defaults.
+`atelier.toml` at all builds the defaults. Any other key is an error, which
+catches a misspelled one before it silently builds the wrong set.
 
 | key                   | type            | default                                   | meaning                                                  |
 | --------------------- | --------------- | ----------------------------------------- | -------------------------------------------------------- |

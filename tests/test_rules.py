@@ -1,4 +1,5 @@
 import json
+import re
 from itertools import permutations
 from pathlib import Path
 
@@ -163,6 +164,21 @@ def test_load_rejects_a_list_key_that_is_not_a_list_of_strings(
     # a bare string used to iterate as its characters, one system per letter
     with pytest.raises(ConfigError, match=f"key {key} must be a list of strings"):
         load(_write(tmp_path, f"{key} = {value}\n"))
+
+
+@pytest.mark.parametrize(
+    ("body", "unknown"),
+    [
+        ('exlude = ["packages.*.foo"]\n', "exlude"),
+        ('inlcude = ["packages.*.*"]\nsystem = ["x86_64-linux"]\n', "inlcude, system"),
+        ('"packages.*.*" = { reclaim = "off" }\n', "packages.*.*"),
+    ],
+)
+def test_load_rejects_unknown_keys(tmp_path: Path, body: str, unknown: str) -> None:
+    # a misspelled exclude used to build what it meant to drop, and a
+    # misspelled include fell back to the defaults
+    with pytest.raises(ConfigError, match=f"^Rule file has unknown key {re.escape(unknown)}, "):
+        load(_write(tmp_path, body))
 
 
 def test_load_rejects_invalid_toml(tmp_path: Path) -> None:
