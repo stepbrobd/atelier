@@ -155,7 +155,9 @@ def _build(data: dict[str, Any]) -> Rules:
 def load(path: Path) -> Rules:
     """Read a rule file, falling back to defaults for any omitted key."""
     try:
-        data = tomllib.loads(path.read_text())
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as err:
+        raise ConfigError(f"Rule file {path} is not valid UTF-8: {err}") from None
     except tomllib.TOMLDecodeError as err:
         raise ConfigError(f"Rule file {path} is not valid TOML: {err}") from None
     return _build(data)

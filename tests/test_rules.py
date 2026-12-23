@@ -170,6 +170,13 @@ def test_load_rejects_invalid_toml(tmp_path: Path) -> None:
         load(_write(tmp_path, "include = [\n"))
 
 
+def test_load_rejects_a_rule_file_that_is_not_utf8(tmp_path: Path) -> None:
+    path = tmp_path / "atelier.toml"
+    path.write_bytes(b'include = ["\xff\xfe"]\n')
+    with pytest.raises(ConfigError, match="is not valid UTF-8"):
+        load(path)
+
+
 def test_load_keeps_a_repeated_system_once(tmp_path: Path) -> None:
     # a repeated system rendered its exclude tree twice into the select
     body = 'systems = ["aarch64-linux", "x86_64-linux", "aarch64-linux"]\n'
