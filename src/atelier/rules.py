@@ -84,6 +84,12 @@ def _label(value: object, where: str) -> str:
         raise ConfigError(f"{where} must be a string")
     if not value.strip():
         raise ConfigError(f"{where} must not be empty")
+    # an exact comparison authorizes a label, so stray whitespace would only
+    # surface as a cell that never finds its runner
+    if value != value.strip() or not value.isprintable():
+        raise ConfigError(
+            f"{where} must not have surrounding whitespace or control characters"
+        )
     return value
 
 
@@ -296,53 +302,58 @@ def excluded(path: str, rules: Rules) -> bool:
 
 
 def _agree[T](
-    path: str, name: str, literal: T | None, globs: Sequence[tuple[str, T | None]]
+    path: str, name: str, ranks: Sequence[Sequence[tuple[str, T | None]]]
 ) -> tuple[T | None, str | None]:
     """One field's value for `path` and the conflict that blocks it, if any.
 
-    A literal pattern's value wins outright. Otherwise every matching glob that
-    sets the field must set the same value, as no glob outranks another.
+    `ranks` holds the matching patterns' values, literals before globs. The
+    first rank that sets the field decides it, and every pattern in that rank
+    must set the same value, as no pattern outranks another of its rank.
     """
-    if literal is not None:
-        return literal, None
-    found = sorted(
-        ((pattern, value) for pattern, value in globs if value is not None),
-        key=itemgetter(0),
-    )
-    if len({value for _pattern, value in found}) > 1:
-        detail = ", ".join(f"{pattern} sets {value}" for pattern, value in found)
-        return None, f"Conflicting {name} for {path}: {detail}"
-    return (found[0][1] if found else None), None
+    for rank in ranks:
+        found = sorted(
+            ((pattern, value) for pattern, value in rank if value is not None),
+            key=itemgetter(0),
+        )
+        if len({value for _pattern, value in found}) > 1:
+            detail = ", ".join(f"{pattern} sets {value}" for pattern, value in found)
+            return None, f"Conflicting {name} for {path}: {detail}"
+        if found:
+            return found[0][1], None
+    return None, None
 
 
-def resolve(path: str, rules: Rules) -> Settings:
+def resolve(path: str, rules: Rules) -> tuple[Settings, tuple[str, ...]]:
     """Resolve the settings of a full attribute path, one field at a time.
 
-    A pattern free of glob characters is literal and applies only to the
-    identical path, of which the table holds at most one. Its fields override
-    the globs, and a field it leaves unset falls to the matching globs, which
-    must agree. The result depends on the set of matching patterns only, never
-    on their order in the rule file. Raises ``ConfigError`` naming every
-    conflicting field.
+    A pattern naming exactly `path`, segment for segment, is literal. Its
+    fields override the globs that match, and a field it leaves unset falls to
+    those globs, which must agree. The result depends on the set of matching
+    patterns only, never on their order in the rule file. Returns the settings
+    with every conflicting field unset, and one message per conflict.
     """
-    literal = Settings()
+    segments = split_path(path)
+    literals: list[tuple[str, Settings]] = []
     globs: list[tuple[str, Settings]] = []
     for pattern, setting in rules.settings:
-        if not _GLOB_CHARS.isdisjoint(pattern):
-            if matches(pattern, path):
-                globs.append((pattern, setting))
-        elif pattern == path:
-            literal = setting
+        if split_path(pattern) == segments:
+            literals.append((pattern, setting))
+        elif matches(pattern, path):
+            globs.append((pattern, setting))
     runner, runner_conflict = _agree(
-        path, "runner", literal.runner, [(p, s.runner) for p, s in globs]
+        path,
+        "runner",
+        [[(p, s.runner) for p, s in rank] for rank in (literals, globs)],
     )
     reclaim, reclaim_conflict = _agree(
-        path, "reclaim", literal.reclaim, [(p, s.reclaim) for p, s in globs]
+        path,
+        "reclaim",
+        [[(p, s.reclaim) for p, s in rank] for rank in (literals, globs)],
     )
-    conflicts = [c for c in (runner_conflict, reclaim_conflict) if c is not None]
-    if conflicts:
-        raise ConfigError("\n".join(conflicts))
-    return Settings(runner=runner, reclaim=reclaim)
+    conflicts = tuple(
+        c for c in (runner_conflict, reclaim_conflict) if c is not None
+    )
+    return Settings(runner=runner, reclaim=reclaim), conflicts
 
 
 def authorized_runners(text: str) -> frozenset[tuple[str, str]]:

@@ -202,8 +202,9 @@ failure cell keeps its standard runner and only reports the error.
 Each field resolves on its own, which lets one pattern set the runner and
 another the reclaim level of the same attribute:
 
-1. A pattern without glob characters (`*`, `?`, `[`, `]`) is literal and applies
-   to that exact attribute path only. A field it sets wins over every glob.
+1. A pattern naming the attribute exactly, segment for segment, is literal. A
+   field it sets wins over every glob. Quoting a name that needs no quotes, or
+   spelling out glob characters the name itself holds, still names it exactly.
 2. Otherwise every matching glob that sets the field must set the same value.
    Globs carry no precedence among themselves: make overlapping globs agree, or
    settle the attribute with a literal. A `**` segment also matches zero
@@ -212,12 +213,18 @@ another the reclaim level of the same attribute:
 3. A field nothing sets takes its default from the table above.
 
 The order of the table in the file never matters. Discovery fails before
-dispatching any build, and Gate with it, on a setting with an unknown field, a
-wrong type, an empty runner or an unknown level, on globs that disagree, on a
-level the attribute's system lacks and on an unauthorized runner. Each problem
-becomes its own error annotation naming the attribute and the field, plus each
-pattern and value for a conflict. A cached or skipped attribute is checked only
-once it needs building.
+dispatching any build, and Gate with it, when:
+
+- a setting has an unknown field, a wrong type, an unknown level, or a runner
+  label that is empty or has surrounding whitespace
+- globs, or literals spelled two ways, disagree on a field
+- the attribute's system lacks the level
+- the runner is not authorized
+
+A malformed setting stops discovery at the first one and names its pattern.
+Every other problem is reported in the same run, each as its own error
+annotation naming the attribute and the field, plus each pattern and value for a
+conflict. A cached or skipped attribute is checked only once it needs building.
 
 #### Reclaim levels
 

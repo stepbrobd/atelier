@@ -205,7 +205,8 @@ def _build_cells(
 ) -> list[Cell]:
     """Build cells for buildable jobs, failing on any settings problem.
 
-    Every job is checked before raising, and one run reports every problem.
+    Every job is checked before raising, and one run reports every problem. A
+    conflicting field counts as unset while the job's other field is checked.
     `standard_runners` drops resolved runners in favor of each system's
     standard runner, which keeps reclaim settings but changes the default of an
     unset reclaim to the standard runner's.
@@ -214,13 +215,14 @@ def _build_cells(
     problems: list[str] = []
     replaced = 0
     for job in jobs:
+        resolved, conflicts = resolve(job.path, rules)
+        problems.extend(conflicts)
+        runner = resolved.runner
+        if standard_runners and runner is not None:
+            if runner != RUNNERS[job.system]:
+                replaced += 1
+            runner = None
         try:
-            resolved = resolve(job.path, rules)
-            runner = resolved.runner
-            if standard_runners and runner is not None:
-                if runner != RUNNERS[job.system]:
-                    replaced += 1
-                runner = None
             cells.append(_cell(job, *_execution(job, runner, resolved.reclaim, allowed)))
         except ConfigError as err:
             problems.extend(str(err).splitlines())

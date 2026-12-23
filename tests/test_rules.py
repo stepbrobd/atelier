@@ -1,3 +1,4 @@
+import json
 from itertools import permutations
 from pathlib import Path
 
@@ -392,15 +393,27 @@ def _with(*pairs: tuple[str, Settings]) -> Rules:
 _HELLO = "packages.x86_64-linux.hello"
 
 
+def _settled(path: str, rules: Rules) -> Settings:
+    settings, conflicts = resolve(path, rules)
+    assert conflicts == ()
+    return settings
+
+
+def _conflicts(path: str, rules: Rules) -> tuple[str, ...]:
+    _settings, conflicts = resolve(path, rules)
+    assert conflicts
+    return conflicts
+
+
 def test_resolve_without_a_match_is_unset() -> None:
     rules = _with(("packages.aarch64-linux.*", Settings(reclaim=Reclaim.OFF)))
-    assert resolve(_HELLO, rules) == Settings()
+    assert _settled(_HELLO, rules) == Settings()
 
 
 def test_resolve_star_spans_one_segment() -> None:
     rules = _with(("legacyPackages.*.*", Settings(reclaim=Reclaim.OFF)))
-    assert resolve("legacyPackages.x86_64-linux.caddy", rules).reclaim == Reclaim.OFF
-    assert resolve("legacyPackages.x86_64-linux.ocamlPackages.dune", rules) == Settings()
+    assert _settled("legacyPackages.x86_64-linux.caddy", rules).reclaim == Reclaim.OFF
+    assert _settled("legacyPackages.x86_64-linux.ocamlPackages.dune", rules) == Settings()
 
 
 def test_resolve_globstar_spans_any_depth() -> None:
@@ -410,8 +423,8 @@ def test_resolve_globstar_spans_any_depth() -> None:
         "legacyPackages.aarch64-linux.rocqPackages_9_2.iris",
         "legacyPackages.x86_64-linux.a.b.c.d",
     ):
-        assert resolve(path, rules).reclaim == Reclaim.HOLSTER
-    assert resolve("legacyPackages.aarch64-darwin.caddy", rules) == Settings()
+        assert _settled(path, rules).reclaim == Reclaim.HOLSTER
+    assert _settled("legacyPackages.aarch64-darwin.caddy", rules) == Settings()
 
 
 def test_resolve_overlapping_globs_may_agree() -> None:
@@ -420,7 +433,7 @@ def test_resolve_overlapping_globs_may_agree() -> None:
         ("packages.x86_64-linux.*", Settings(reclaim=Reclaim.OFF)),
         ("**", Settings(reclaim=Reclaim.OFF)),
     )
-    assert resolve(_HELLO, rules) == Settings(reclaim=Reclaim.OFF)
+    assert _settled(_HELLO, rules) == Settings(reclaim=Reclaim.OFF)
 
 
 def test_resolve_fields_independently_across_globs() -> None:
@@ -428,7 +441,7 @@ def test_resolve_fields_independently_across_globs() -> None:
         ("packages.*.*", Settings(reclaim=Reclaim.CARVE)),
         ("packages.x86_64-linux.*", Settings(runner="big-x64")),
     )
-    assert resolve(_HELLO, rules) == Settings(runner="big-x64", reclaim=Reclaim.CARVE)
+    assert _settled(_HELLO, rules) == Settings(runner="big-x64", reclaim=Reclaim.CARVE)
 
 
 def test_resolve_literal_overrides_globs_for_the_fields_it_sets() -> None:
@@ -439,15 +452,15 @@ def test_resolve_literal_overrides_globs_for_the_fields_it_sets() -> None:
     )
     # the literal settles reclaim despite the disagreeing globs, and the runner
     # it leaves unset still comes from the glob
-    assert resolve(_HELLO, rules) == Settings(
+    assert _settled(_HELLO, rules) == Settings(
         runner="glob-runner", reclaim=Reclaim.RAMPAGE
     )
 
 
 def test_resolve_literal_applies_to_its_exact_path_only() -> None:
     rules = _with((_HELLO, Settings(reclaim=Reclaim.OFF)))
-    assert resolve(f"{_HELLO}2", rules) == Settings()
-    assert resolve(f"{_HELLO}.nested", rules) == Settings()
+    assert _settled(f"{_HELLO}2", rules) == Settings()
+    assert _settled(f"{_HELLO}.nested", rules) == Settings()
 
 
 def test_resolve_literal_does_not_settle_another_field() -> None:
@@ -456,8 +469,10 @@ def test_resolve_literal_does_not_settle_another_field() -> None:
         ("packages.x86_64-linux.*", Settings(runner="two")),
         (_HELLO, Settings(reclaim=Reclaim.OFF)),
     )
-    with pytest.raises(ConfigError, match=r"^Conflicting runner for "):
-        resolve(_HELLO, rules)
+    settings, conflicts = resolve(_HELLO, rules)
+    assert [c.split(":")[0] for c in conflicts] == [f"Conflicting runner for {_HELLO}"]
+    # the conflicting field stays unset, the literal's field still applies
+    assert settings == Settings(reclaim=Reclaim.OFF)
 
 
 def test_resolve_conflict_names_attribute_field_patterns_and_values() -> None:
@@ -466,13 +481,12 @@ def test_resolve_conflict_names_attribute_field_patterns_and_values() -> None:
         ("packages.*.hello", Settings(reclaim=Reclaim.HOLSTER)),
         ("packages.*.*", Settings(reclaim=Reclaim.HOLSTER)),
     )
-    with pytest.raises(ConfigError) as err:
-        resolve(_HELLO, rules)
-    assert str(err.value) == (
+    expected = (
         "Conflicting reclaim for packages.x86_64-linux.hello: "
         "packages.*.* sets holster, packages.*.hello sets holster, "
         "packages.x86_64-linux.* sets rampage"
     )
+    assert _conflicts(_HELLO, rules) == (expected,)
 
 
 def test_resolve_reports_every_conflicting_field() -> None:
@@ -480,9 +494,7 @@ def test_resolve_reports_every_conflicting_field() -> None:
         ("packages.*.*", Settings(runner="one", reclaim=Reclaim.OFF)),
         ("packages.*.hello", Settings(runner="two", reclaim=Reclaim.CARVE)),
     )
-    with pytest.raises(ConfigError) as err:
-        resolve(_HELLO, rules)
-    assert [line.split(":")[0] for line in str(err.value).splitlines()] == [
+    assert [line.split(":")[0] for line in _conflicts(_HELLO, rules)] == [
         f"Conflicting runner for {_HELLO}",
         f"Conflicting reclaim for {_HELLO}",
     ]
@@ -495,7 +507,7 @@ def test_resolve_is_independent_of_rule_order() -> None:
         (_HELLO, Settings(reclaim=Reclaim.OFF)),
         ("**", Settings(runner="big-x64")),
     ]
-    assert {resolve(_HELLO, _with(*order)) for order in permutations(agreeing)} == {
+    assert {_settled(_HELLO, _with(*order)) for order in permutations(agreeing)} == {
         Settings(runner="big-x64", reclaim=Reclaim.OFF)
     }
     conflicting = [
@@ -503,12 +515,45 @@ def test_resolve_is_independent_of_rule_order() -> None:
         ("packages.*.hello", Settings(reclaim=Reclaim.OFF)),
         ("**", Settings(reclaim=Reclaim.RAMPAGE)),
     ]
-    messages = set()
-    for order in permutations(conflicting):
-        with pytest.raises(ConfigError) as err:
-            resolve(_HELLO, _with(*order))
-        messages.add(str(err.value))
+    messages = {_conflicts(_HELLO, _with(*order)) for order in permutations(conflicting)}
     assert len(messages) == 1
+
+
+def test_resolve_reads_a_quoted_or_glob_lookalike_literal() -> None:
+    # a literal is the pattern naming the path segment for segment, which
+    # covers quoting a name without a dot and a name holding glob characters
+    star = "checks.x86_64-linux.integration-*"
+    rules = _with(
+        ("checks.*.*", Settings(reclaim=Reclaim.CARVE)),
+        ("checks.*.integration-*", Settings(reclaim=Reclaim.CLEAVE)),
+        (star, Settings(reclaim=Reclaim.RAMPAGE)),
+        ('packages.x86_64-linux."hello"', Settings(reclaim=Reclaim.OFF)),
+        ("packages.*.*", Settings(reclaim=Reclaim.HOLSTER)),
+    )
+    assert _settled(star, rules) == Settings(reclaim=Reclaim.RAMPAGE)
+    assert _settled(_HELLO, rules) == Settings(reclaim=Reclaim.OFF)
+    # the lookalike still acts as a glob for the attributes it matches
+    expected = (
+        "Conflicting reclaim for checks.x86_64-linux.integration-db: "
+        "checks.*.* sets carve, checks.*.integration-* sets cleave, "
+        "checks.x86_64-linux.integration-* sets rampage"
+    )
+    assert _conflicts("checks.x86_64-linux.integration-db", rules) == (expected,)
+
+
+def test_resolve_literals_that_disagree_conflict() -> None:
+    rules = _with(
+        (_HELLO, Settings(reclaim=Reclaim.OFF)),
+        ('packages.x86_64-linux."hello"', Settings(reclaim=Reclaim.CARVE)),
+    )
+    settings, conflicts = resolve(_HELLO, rules)
+    assert settings == Settings()
+    expected = (
+        f"Conflicting reclaim for {_HELLO}: "
+        'packages.x86_64-linux."hello" sets carve, '
+        f"{_HELLO} sets off"
+    )
+    assert conflicts == (expected,)
 
 
 def test_authorized_runners_empty_allows_nothing() -> None:
@@ -639,3 +684,14 @@ def test_patterns_match_names_holding_dots() -> None:
     assert prunable_excludes(rules) == {
         "nixosConfigurations": {"*": {"web.example.com": True}}
     }
+
+
+@pytest.mark.parametrize("label", [" big-x64", "big-x64\n", "big\tx64", "big\x00x64"])
+def test_runner_labels_reject_whitespace_and_control_characters(
+    tmp_path: Path, label: str
+) -> None:
+    with pytest.raises(ConfigError, match="surrounding whitespace or control"):
+        authorized_runners(json.dumps({"x86_64-linux": [label]}))
+    toml = json.dumps(label)
+    with pytest.raises(ConfigError, match="surrounding whitespace or control"):
+        load(_write(tmp_path, f'[settings]\n"packages.*.*" = {{ runner = {toml} }}\n'))

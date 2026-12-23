@@ -539,6 +539,24 @@ def test_standard_runners_still_reject_conflicts(monkeypatch: pytest.MonkeyPatch
         _discover(monkeypatch, objects, rules, standard_runners=True)
 
 
+def test_a_conflict_does_not_hide_the_other_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the reclaim conflict used to stop resolution before the runner was checked
+    objects = [_obj("packages.aarch64-darwin.a")]
+    rules = _rules(
+        ("packages.*.*", Settings(reclaim=Reclaim.OFF)),
+        ("packages.*.a", Settings(reclaim=Reclaim.PURGE)),
+        ("packages.aarch64-darwin.a", Settings(runner="mac-xl")),
+    )
+    with pytest.raises(ConfigError) as err:
+        _discover(monkeypatch, objects, rules)
+    assert [line.split(" for ")[0] for line in str(err.value).splitlines()] == [
+        "Conflicting reclaim",
+        "Runner mac-xl",
+    ]
+
+
 def test_settings_leave_cached_jobs_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     # a cached attr is skipped before settings resolve, so even an invalid
     # setting for it neither builds it nor fails the run
