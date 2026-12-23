@@ -108,11 +108,11 @@ both per attribute.
 
 ### Matching
 
-Matching is dot-segmented with an equal segment count and fnmatch per segment,
-so a bare `*` spans exactly one segment and a nested scope needs its own
-segment. Thus `legacyPackages.*.*` matches `legacyPackages.x86_64-linux.caddy`
-but not `legacyPackages.x86_64-linux.ocamlPackages.dune`, which needs the
-explicit `legacyPackages.*.ocamlPackages.*`.
+Matching is dot-segmented with fnmatch per segment. A bare `*` spans exactly one
+segment, and a nested scope needs its own segment. Thus `legacyPackages.*.*`
+matches `legacyPackages.x86_64-linux.caddy` but not
+`legacyPackages.x86_64-linux.ocamlPackages.dune`, which needs the explicit
+`legacyPackages.*.ocamlPackages.*`.
 
 A `**` segment spans any number of segments, zero included, e.g.
 `legacyPackages.*.**` matches every attribute under a system at any nesting
