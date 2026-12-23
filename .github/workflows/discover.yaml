@@ -136,6 +136,12 @@ jobs:
           # (workers x 4 GiB) must fit the runner; a low count keeps heavy
           # config toplevel evals from OOM-killing the whole runner
           WORKERS: ${{ inputs.workers }}
+          # custom runner labels each system may use. a repository or
+          # organization variable rather than an input or the rule file, so no
+          # pull request can change it, and github withholds it from fork
+          # pull requests, whose cells always build on the standard runners
+          RUNNERS: ${{ vars.ATELIER_RUNNERS }}
+          FORK: ${{ github.event.pull_request.head.repo.fork == true }}
           ON_X8664_LINUX: ${{ inputs.x86_64-linux }}
           ON_AARCH64_LINUX: ${{ inputs.aarch64-linux }}
           ON_AARCH64_DARWIN: ${{ inputs.aarch64-darwin }}
@@ -168,8 +174,14 @@ jobs:
             exit 0
           fi
 
+          standard=()
+          if [ "$FORK" = "true" ]; then
+            standard=(--standard-runners)
+          fi
+
           nix run "$(resolve_tool)" -- \
-            discover --rules "$RULES" --flake . --systems "$systems" --attr "$ATTR" --workers "${WORKERS:-2}"
+            discover --rules "$RULES" --flake . --systems "$systems" --attr "$ATTR" --workers "${WORKERS:-2}" \
+            --runners "$RUNNERS" "${standard[@]}"
 
   Build:
     needs: Discover
