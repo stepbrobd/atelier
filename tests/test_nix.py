@@ -489,3 +489,25 @@ def test_to_job_splits_only_the_rooted_key() -> None:
     job = to_job({"attrPath": ["legacyPackages.aarch64-linux", "scope", "pkg"]})
     assert job.path == "legacyPackages.aarch64-linux.scope.pkg"
     assert job.system == "aarch64-linux"
+
+
+def test_select_strips_functors_so_nothing_calls_a_null() -> None:
+    # makeOverridable turns a function into a set holding __functor, which
+    # nix-eval-jobs calls. once mapped, its value is null, so the name must go
+    select = _build_select(["x86_64-linux"], ["legacyPackages"], [], max_depth=6)
+    flake = """
+      {
+        outputs.legacyPackages.x86_64-linux.scope = {
+          mk = { __functor = self: x: x; __functionArgs = { }; override = x: x; };
+          ok = { type = "derivation"; name = "ok"; };
+        };
+      }
+    """
+    query = """
+      let scope = s."legacyPackages.x86_64-linux".scope; in
+      { mk = builtins.attrNames scope.mk; callable = scope.mk ? __functor; }
+    """
+    assert _eval_select(select, flake, query) == {
+        "mk": ["__functionArgs", "override"],
+        "callable": False,
+    }

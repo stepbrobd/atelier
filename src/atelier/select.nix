@@ -45,7 +45,9 @@ let
         then sanitize (remaining - 1) denylist (excl.${name} or { }) raw
         else null
       )
-      (builtins.removeAttrs set (deny ++ dropped excl));
+      # a set holding __functor counts as callable and nix-eval-jobs calls it,
+      # so the name goes before its value could turn into a null to call
+      (builtins.removeAttrs set (deny ++ dropped excl ++ [ "__functor" ]));
   ps = builtins.foldl'
     (acc: set:
       builtins.foldl'
