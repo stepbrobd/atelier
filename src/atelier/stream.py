@@ -23,6 +23,7 @@ if sys.path and os.path.realpath(sys.path[0]) == os.path.dirname(
     del sys.path[0]
 
 import argparse
+import atexit
 import json
 import shutil
 import subprocess
@@ -41,19 +42,24 @@ BATCH = 1000
 POLL = 2.0
 # seconds final mode waits for the streamer to drain before proceeding
 WAIT = 900.0
+# seconds a tool install, login or cache probe may take before it counts as hung
+SETUP_TIMEOUT = 600.0
+# seconds one push of up to BATCH paths may take before it counts as hung
+PUSH_TIMEOUT = 1800.0
 
 # github's oidc issuer, the audience is discovered from the niks3 server
 ISSUER = "https://token.actions.githubusercontent.com"
 
 # the mint script niks3 re-runs to refresh its token
 # expires_at of now+240 keeps the refresh inside github's ~5 minute token life
-_MINT = """#!/usr/bin/env python3
+# -I keeps python from importing a planted module out of the script's directory
+_MINT = """#!/usr/bin/env -S python3 -I
 import json, os, time, urllib.request
 req = urllib.request.Request(
     os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=@AUDIENCE@",
     headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
 )
-with urllib.request.urlopen(req) as resp:
+with urllib.request.urlopen(req, timeout=30) as resp:
     token = json.load(resp)["value"]
 exp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 240))
 print(json.dumps({"token": token, "expires_at": exp}))
@@ -67,12 +73,25 @@ def _warn(msg: str) -> None:
 
 
 def _run(
-    argv: list[str], stdin: str | None = None, env: dict[str, str] | None = None
+    argv: list[str],
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float = SETUP_TIMEOUT,
 ) -> None:
     # module level so tests can monkeypatch process execution
     # argv list only, nothing is interpreted by a shell
     # env is a complete environment, not an overlay over os.environ
-    subprocess.run(argv, input=stdin, env=env, check=True, text=True)
+    # a stalled server must cost a warning, never the job's whole time limit
+    subprocess.run(argv, input=stdin, env=env, check=True, text=True, timeout=timeout)
+
+
+def _reason(e: BaseException) -> object:
+    # a subprocess error's str embeds the whole argv, which can hold a token
+    if isinstance(e, subprocess.CalledProcessError):
+        return f"exit {e.returncode}"
+    if isinstance(e, subprocess.TimeoutExpired):
+        return f"timed out after {e.timeout:g}s"
+    return e
 
 
 def read_new(spool: Path, offset: int) -> tuple[list[str], int]:
@@ -105,16 +124,31 @@ class Backend(Protocol):
     def push(self, paths: list[str]) -> None: ...
 
 
+# tool installs share one nix profile, serialize them. logins and cache
+# probes run outside it, so one stalled server never holds up another backend
+_SETUP = threading.Lock()
+
+
 def _ensure(binary: str, installable: str) -> None:
     # lix only has 'install', on cppnix it is a deprecated alias for 'add'
     # revert to 'add' once lix supports 'add'
-    if shutil.which(binary) is None:
-        _run(["nix", "profile", "install", installable])
+    with _SETUP:
+        if shutil.which(binary) is None:
+            _run(["nix", "profile", "install", installable])
+
+
+def _private() -> str:
+    # a fresh 0700 directory in the job's own temp dir, which the runner
+    # empties at job start and end, never the /tmp a later job could read.
+    # removed at exit too, after the last push that reads from it
+    path = tempfile.mkdtemp(dir=os.environ.get("RUNNER_TEMP") or None)
+    atexit.register(shutil.rmtree, path, True)
+    return path
 
 
 def _secret(token: str) -> str:
     # mkstemp creates 0600, the token never lands in argv or the log
-    fd, path = tempfile.mkstemp()
+    fd, path = tempfile.mkstemp(dir=_private())
     with os.fdopen(fd, "w") as f:
         f.write(token)
     return path
@@ -132,7 +166,7 @@ def _audience(server: str) -> str:
 
 
 def _mint(audience: str) -> str:
-    fd, path = tempfile.mkstemp()
+    fd, path = tempfile.mkstemp(dir=_private())
     with os.fdopen(fd, "w") as f:
         # percent-encode so a hostile audience cannot escape the string
         # literal in the generated script or smuggle extra query parameters
@@ -154,16 +188,14 @@ class Attic:
         _ensure("attic", "nixpkgs#attic-client")
         try:
             _run(["attic", "login", "default", self.server, self.token])
-        except subprocess.CalledProcessError as e:
+        except subprocess.SubprocessError as e:
             # the token is in argv, re-raise without echoing it into the log
-            raise RuntimeError(
-                f"attic login failed with exit code {e.returncode}"
-            ) from None
+            raise RuntimeError(f"attic login failed: {_reason(e)}") from None
         # an unreachable cache disables the backend, never the build
         _run(["attic", "cache", "info", self.cache])
 
     def push(self, paths: list[str]) -> None:
-        _run(["attic", "push", self.cache, *paths])
+        _run(["attic", "push", self.cache, *paths], timeout=PUSH_TIMEOUT)
 
 
 @dataclass
@@ -184,7 +216,12 @@ class Cachix:
         # cachix rejects an empty signing key, absent means unsigned
         if env.get("CACHIX_SIGNING_KEY") == "":
             env.pop("CACHIX_SIGNING_KEY", None)
-        _run(["cachix", "push", self.cache], stdin="\n".join(paths) + "\n", env=env)
+        _run(
+            ["cachix", "push", self.cache],
+            stdin="\n".join(paths) + "\n",
+            env=env,
+            timeout=PUSH_TIMEOUT,
+        )
 
 
 @dataclass
@@ -212,7 +249,10 @@ class Niks3:
     def push(self, paths: list[str]) -> None:
         if self.auth is None:
             raise RuntimeError("niks3 setup did not run")
-        _run(["niks3", "push", "--server-url", self.server, *self.auth, *paths])
+        _run(
+            ["niks3", "push", "--server-url", self.server, *self.auth, *paths],
+            timeout=PUSH_TIMEOUT,
+        )
 
 
 def backends() -> list[Backend]:
@@ -234,7 +274,7 @@ def ready(backend: Backend) -> bool:
     try:
         backend.setup()
     except Exception as e:  # noqa: BLE001
-        _warn(f"{backend.name} disabled: {e}")
+        _warn(f"{backend.name} disabled: {_reason(e)}")
         return False
     return True
 
@@ -246,15 +286,7 @@ def push(backend: Backend, paths: list[str]) -> None:
         try:
             backend.push(paths[i : i + BATCH])
         except Exception as e:  # noqa: BLE001
-            # a CalledProcessError str embeds the whole argv, keep it short
-            reason: object = e
-            if isinstance(e, subprocess.CalledProcessError):
-                reason = f"exit {e.returncode}"
-            _warn(f"{backend.name} push failed: {reason}")
-
-
-# tool installs share one nix profile, serialize the setups
-_SETUP = threading.Lock()
+            _warn(f"{backend.name} push failed: {_reason(e)}")
 
 
 def stream_backend(backend: Backend, spool: Path, done: Path) -> None:
@@ -267,8 +299,7 @@ def stream_backend(backend: Backend, spool: Path, done: Path) -> None:
             lines, offset = read_new(spool, offset)
             if lines:
                 if ok is None:
-                    with _SETUP:
-                        ok = ready(backend)
+                    ok = ready(backend)
                 if not ok:
                     return
                 push(backend, lines)
@@ -336,8 +367,12 @@ def _outputs(installable: str) -> list[str]:
             timeout=WAIT,
         )
     except Exception as e:  # noqa: BLE001
-        # str(CalledProcessError) omits the captured stderr, print it too
-        stderr = str(getattr(e, "stderr", "") or "").strip()
+        # str(CalledProcessError) omits the captured stderr, print it too.
+        # a TimeoutExpired carries bytes whatever text= said
+        stderr = getattr(e, "stderr", None) or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        stderr = str(stderr).strip()
         if stderr:
             print(stderr[-2000:], flush=True)
         _warn(f"Final output resolution failed: {e}")

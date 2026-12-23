@@ -107,7 +107,10 @@ def _record(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     calls: list[list[str]] = []
 
     def fake(
-        argv: list[str], stdin: str | None = None, env: dict[str, str] | None = None
+        argv: list[str],
+        stdin: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout: float = 0,
     ) -> None:
         calls.append(list(argv))
 
@@ -155,7 +158,7 @@ def test_attic_setup_and_push(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_ensure_installs_missing_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
     monkeypatch.setattr(
-        stream, "_run", lambda argv, stdin=None, env=None: calls.append(list(argv))
+        stream, "_run", lambda argv, **_kwargs: calls.append(list(argv))
     )
     monkeypatch.setattr(stream.shutil, "which", lambda _: None)
     monkeypatch.setenv("CACHIX_AUTH_TOKEN", "t")
@@ -169,7 +172,10 @@ def test_cachix_push_paths_on_stdin_and_drops_empty_signing_key(
     seen: dict[str, object] = {}
 
     def fake(
-        argv: list[str], stdin: str | None = None, env: dict[str, str] | None = None
+        argv: list[str],
+        stdin: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout: float = 0,
     ) -> None:
         seen["argv"], seen["stdin"], seen["env"] = argv, stdin, env
 
@@ -191,7 +197,10 @@ def test_cachix_preserves_nonempty_signing_key(
     seen: dict[str, object] = {}
 
     def fake(
-        argv: list[str], stdin: str | None = None, env: dict[str, str] | None = None
+        argv: list[str],
+        stdin: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout: float = 0,
     ) -> None:
         seen["env"] = env
 
@@ -660,6 +669,9 @@ def test_cli_final_replays_log_and_touches_sentinel(tmp_path: Path) -> None:
     assert (tmp_path / "atelier-stream.done").exists()
 
 
+_BUILD = Path(__file__).parent.parent / ".github" / "workflows" / "build.yaml"
+
+
 def test_main_uses_the_runner_temp_names_build_yaml_writes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -668,11 +680,18 @@ def test_main_uses_the_runner_temp_names_build_yaml_writes(
     monkeypatch.setattr(stream, "mode_final", lambda *a: seen.extend(a))
     monkeypatch.setattr(sys, "argv", ["stream.py", "--mode", "final"])
     assert stream.main() == 0
-    assert [p.name for p in seen[1:]] == [
+    names = [p.name for p in seen[1:]]
+    assert names == [
         "atelier-stream.done",
         "atelier-stream.pid",
         "atelier-stream.log",
     ]
+    if not _BUILD.is_file():
+        # the flake's package fileset carries no workflows
+        pytest.skip("build.yaml is not in this source tree")
+    workflow = _BUILD.read_text()
+    for name in names:
+        assert f"${{RUNNER_TEMP}}/{name}" in workflow
 
 
 def test_push_warning_omits_argv(capsys: pytest.CaptureFixture[str]) -> None:
@@ -689,3 +708,119 @@ def test_push_warning_omits_argv(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "::warning::Argv push failed: exit 2" in out
     assert "/nix/store/aaa-x" not in out
+
+
+def test_attic_login_failure_hides_the_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(stream.shutil, "which", lambda _: "/bin/true")
+    for error in (
+        subprocess.CalledProcessError(1, ["attic", "login", "default", "s", "sekrit"]),
+        subprocess.TimeoutExpired(["attic", "login", "default", "s", "sekrit"], 600),
+    ):
+
+        def fail(argv: list[str], _e: Exception = error, **_kwargs: object) -> None:
+            raise _e
+
+        monkeypatch.setattr(stream, "_run", fail)
+        assert not ready(Attic("https://a.example", "c", "sekrit"))
+        out = capsys.readouterr().out
+        assert "::warning::Attic disabled: attic login failed" in out
+        assert "sekrit" not in out
+
+
+def test_tool_calls_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(subprocess.TimeoutExpired):
+        stream._run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.1)
+    timeouts: list[float] = []
+
+    def fake(argv: list[str], **kwargs: float) -> None:
+        timeouts.append(kwargs.get("timeout", stream.SETUP_TIMEOUT))
+
+    monkeypatch.setattr(stream, "_run", fake)
+    monkeypatch.setattr(stream.shutil, "which", lambda _: "/bin/true")
+    monkeypatch.setenv("CACHIX_AUTH_TOKEN", "t")
+    Attic("https://a.example", "c", "tok").push(["/nix/store/aaa-x"])
+    Cachix("d").push(["/nix/store/aaa-x"])
+    Niks3("https://n.example", "", auth=("--auth-token-path", "/p")).push(["/nix/store/a"])
+    assert timeouts == [stream.PUSH_TIMEOUT] * 3
+
+
+def test_push_warning_names_a_timeout(capsys: pytest.CaptureFixture[str]) -> None:
+    class Slow:
+        name = "Slow"
+
+        def setup(self) -> None:
+            pass
+
+        def push(self, paths: list[str]) -> None:
+            raise subprocess.TimeoutExpired(["niks3", "push", *paths], 1800)
+
+    push(Slow(), ["/nix/store/aaa-x"])
+    out = capsys.readouterr().out
+    assert "::warning::Slow push failed: timed out after 1800s" in out
+    assert "/nix/store/aaa-x" not in out
+
+
+def test_a_stalled_setup_does_not_hold_up_other_backends(tmp_path: Path) -> None:
+    # setup used to run under one lock, so a hung login starved every backend
+    spool = tmp_path / "spool"
+    done = tmp_path / "done"
+    spool.write_text("/nix/store/aaa-x\n")
+    done.touch()
+    entered, release = threading.Event(), threading.Event()
+
+    class Stalled:
+        name = "Stalled"
+
+        def setup(self) -> None:
+            entered.set()
+            release.wait(10)
+
+        def push(self, paths: list[str]) -> None:
+            pass
+
+    stalled, sink = Stalled(), _Sink()
+    blocked = threading.Thread(target=stream_backend, args=(stalled, spool, done))
+    blocked.start()
+    try:
+        assert entered.wait(5)
+        other = threading.Thread(target=stream_backend, args=(sink, spool, done))
+        other.start()
+        other.join(5)
+        assert not other.is_alive()
+        assert sink.pushed == ["/nix/store/aaa-x"]
+    finally:
+        release.set()
+        blocked.join(5)
+
+
+def test_credentials_stay_in_the_job_temp_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner_temp = tmp_path / "runner"
+    runner_temp.mkdir()
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    secret = Path(stream._secret("tok"))
+    mint = Path(stream._mint("aud"))
+    for path in (secret, mint):
+        assert path.parent.parent == runner_temp
+        # a private directory per file, beside nothing another job planted
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    body = mint.read_text()
+    # an isolated interpreter ignores modules beside the script
+    assert body.startswith("#!/usr/bin/env -S python3 -I\n")
+    assert "urlopen(req, timeout=30)" in body
+
+
+def test_outputs_decodes_a_timeout_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def slow(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(argv, 900, stderr=b"error: line one\nline two\n")
+
+    monkeypatch.setattr(stream.subprocess, "run", slow)
+    assert stream._outputs(".#pkg") == []
+    out = capsys.readouterr().out
+    assert "error: line one\nline two" in out
+    assert "b'" not in out
