@@ -202,8 +202,6 @@ jobs:
     name: ${{ matrix.name }}
     uses: $/.github/workflows/build.yaml
     with:
-      repository: ${{ inputs.repository }}
-      ref: ${{ inputs.ref }}
       cells: ${{ matrix.cells }}
       push: ${{ inputs.push }}
       rules: ${{ inputs.rules }}

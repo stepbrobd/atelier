@@ -7,14 +7,6 @@ name: Atelier Build
 on:
   workflow_call:
     inputs:
-      repository:
-        description: Atelier repository
-        type: string
-        default: stepbrobd/atelier
-      ref:
-        description: Atelier repository Git ref
-        type: string
-        default: master
       cells:
         description: JSON matrix object for this chunk
         required: true
