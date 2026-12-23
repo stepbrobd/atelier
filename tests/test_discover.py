@@ -769,3 +769,24 @@ def test_cells_and_skips_do_not_depend_on_evaluation_order(
         "packages.x86_64-linux.arm",
         "packages.x86_64-linux.done",
     ]
+
+
+def test_a_host_that_fails_to_evaluate_always_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # a package marked insecure is expected to be skipped, but a host built on
+    # it cannot be deployed, and a skip would leave the run green
+    insecure = "error: Package 'olm-3.2.16' is marked as insecure, refusing to evaluate."
+    objects = [
+        _obj("packages.x86_64-linux.olm", error=insecure),
+        {"attrPath": ["nixosConfigurations", "web"], "error": insecure},
+        {"attrPath": ["darwinConfigurations", "mac"], "error": "is not supported on system"},
+    ]
+    rules = _rules(include=("packages.*.*", "nixosConfigurations.*", "darwinConfigurations.*"))
+    cells, skipped = _discover(monkeypatch, objects, rules)
+    assert sorted(c["label"] for c in cells) == [
+        "darwinConfigurations.mac",
+        "nixosConfigurations.web",
+    ]
+    assert all(c["installable"] == "" for c in cells)
+    assert skipped == ["packages.x86_64-linux.olm"]

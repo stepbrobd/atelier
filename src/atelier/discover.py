@@ -249,6 +249,18 @@ def _build_cells(
     return cells
 
 
+def _expected(job: Job) -> bool:
+    """True when an eval error marks an attribute that is fine to skip.
+
+    A host never is. It has one platform and exists to be deployed, so a host
+    whose configuration fails to evaluate, on a broken or insecure dependency
+    too, is a failure.
+    """
+    return split_path(job.path)[0] not in CONFIG_SETS and nix.is_skippable(
+        job.error or ""
+    )
+
+
 def _skip(job: Job) -> Skipped:
     return Skipped(system=job.system, label=job.path, reason=nix.clean_error(job.error or ""))
 
@@ -322,8 +334,8 @@ def discover(
     # are not rebuilt and re-pushed when a runner could only substitute them
     buildable = [job for job in selected if job.error is None and not job.cached]
     cached = [job for job in selected if job.error is None and job.cached]
-    skipped = [job for job in failed if nix.is_skippable(job.error or "")]
-    genuine = [job for job in failed if not nix.is_skippable(job.error or "")]
+    skipped = [job for job in failed if _expected(job)]
+    genuine = [job for job in failed if not _expected(job)]
 
     # surface manual excludes as skipped checks, so the rule file's exclusions
     # are visible rather than silently dropped (one entry per exclude rule)

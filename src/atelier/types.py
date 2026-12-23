@@ -103,7 +103,7 @@ MAX_RECURSE_DEPTH: Final[int] = 12
 
 # an eval error matching this denotes an expected unbuildable attribute
 # (wrong platform, broken, unfree, insecure) which becomes a skipped check
-# rather than a failure
+# rather than a failure. a host in CONFIG_SETS fails regardless
 # the phrases are the canonical nixpkgs check-meta rejections, not bare words,
 # so an ordinary error that merely contains "broken" or "unsupported" is not
 # misread as a skip and silently passed
