@@ -139,7 +139,7 @@ def _cell(job: Job, runner: str, reclaim: Reclaim) -> Cell:
 
 
 def _failure_cell(job: Job) -> Cell:
-    # an eval failure cell only prints its error and never sets nix up, so it
+    # an eval failure cell only prints its error and never sets nix up. it
     # keeps the standard runner and reclaims nothing whatever settings match
     return _cell(job, RUNNERS.get(job.system, DEFAULT_RUNNER), Reclaim.OFF)
 
@@ -158,8 +158,8 @@ def _execution(
     every problem.
     """
     # a buildable job carries its derivation's system, which selection checked
-    # against the effective systems, all of which have a runner, so a missing
-    # mapping is a bug rather than a rule file mistake
+    # against the effective systems, all of which have a runner. a missing
+    # mapping is therefore a bug rather than a rule file mistake
     standard = RUNNERS[job.system]
     chosen = standard if runner is None else runner
     custom = chosen != standard
@@ -191,7 +191,7 @@ def _build_cells(
 ) -> list[Cell]:
     """Build cells for buildable jobs, failing on any settings problem.
 
-    Every job is checked before raising, so one run reports every problem.
+    Every job is checked before raising, and one run reports every problem.
     `standard_runners` drops resolved runners in favor of each system's
     standard runner, which keeps reclaim settings but changes the default of an
     unset reclaim to the standard runner's.
@@ -260,8 +260,8 @@ def discover(
     before either. ``rules.root`` points evaluation and every installable at the
     subdirectory holding flake.nix, so the flake need not sit at the checkout root.
 
-    ``rules.settings`` apply to the buildable attrs alone, after selection, so
-    they choose a cell's runner and reclaim level but never which attrs build.
+    ``rules.settings`` apply to the buildable attrs alone, after selection.
+    They choose a cell's runner and reclaim level, never which attrs build.
     `allowed` holds the ``(system, label)`` pairs a custom runner must match.
     Raises ``ConfigError`` when a buildable attr's settings conflict, name an
     unauthorized runner, or name a reclaim level its system lacks.

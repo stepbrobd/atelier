@@ -31,10 +31,10 @@ runs:
   using: composite
   steps:
     - name: Validate Inputs
-      # first, so a bad value fails before any hook, cleanup or install runs.
+      # runs first and fails a bad value before any hook, cleanup or install.
       # nothing-but-nix reads an unknown protocol as cleave and interpolates it
-      # into its own script, so only a listed level may ever reach it. a custom
-      # runner label is opaque, so the os and architecture check is what ties
+      # into its own script, which only a listed level may ever reach. a custom
+      # runner label is opaque, and the os and architecture check is what ties
       # the runner a cell landed on to the system it builds for
       shell: bash
       env:

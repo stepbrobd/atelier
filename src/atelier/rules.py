@@ -60,16 +60,16 @@ def _reclaim(value: object, where: str) -> Reclaim:
 def _setting(pattern: str, entry: object) -> Settings:
     """Validate the settings one pattern configures.
 
-    TOML has no null, so an absent key is the only way to leave a field
-    unspecified and ``None`` never stands for an explicit value.
+    TOML has no null. An absent key is the only way to leave a field
+    unspecified, and ``None`` never stands for an explicit value.
     """
     where = f"Setting {pattern}"
     if not isinstance(entry, dict):
         raise ConfigError(f"{where} must be a table")
     unknown = sorted(set(entry) - _SETTING_FIELDS)
     if unknown:
-        # an unquoted dotted pattern parses as nested tables, so its first
-        # segment shows up here with the next segment as a field
+        # an unquoted dotted pattern parses as nested tables, which puts its
+        # first segment here with the next segment as a field
         nested = any(isinstance(entry[name], dict) for name in unknown)
         hint = ", quote the whole pattern as one key" if nested else ""
         raise ConfigError(f"{where} has unknown field {', '.join(unknown)}{hint}")
@@ -205,7 +205,7 @@ def resolve(path: str, rules: Rules) -> Settings:
     """Resolve the settings of a full attribute path, one field at a time.
 
     A pattern free of glob characters is literal and applies only to the
-    identical path, so at most one literal pattern applies. Its fields override
+    identical path, of which the table holds at most one. Its fields override
     the globs, and a field it leaves unset falls to the matching globs, which
     must agree. The result depends on the set of matching patterns only, never
     on their order in the rule file. Raises ``ConfigError`` naming every
@@ -237,7 +237,7 @@ def authorized_runners(text: str) -> frozenset[tuple[str, str]]:
     `text` is a JSON object mapping a system to a list of runner labels, as
     held by the ``ATELIER_RUNNERS`` repository variable. Empty text authorizes
     nothing. The result holds one ``(system, label)`` pair per allowed label,
-    so a label allowed for one system is not allowed for another.
+    which keeps a label allowed for one system off every other system.
     """
     if not text.strip():
         return frozenset()

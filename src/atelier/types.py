@@ -154,8 +154,8 @@ class Rules:
     # the flake sits at the repository root. evaluation and every build cell's
     # installable are addressed through it, e.g. `./nixos#<attr>`
     root: str = "."
-    # glob pattern and the settings it configures, sorted by pattern so the
-    # table's order in the rule file never changes a resolution
+    # glob pattern and the settings it configures, sorted by pattern to make
+    # rule files that differ only in table order compare equal
     settings: tuple[tuple[str, Settings], ...] = ()
 
 

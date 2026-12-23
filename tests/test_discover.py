@@ -389,8 +389,8 @@ def test_nested_attributes_resolve_against_the_full_path(
         # a bare * spans one segment, so only the top level package matches
         ("legacyPackages.*.*", Settings(reclaim=Reclaim.CARVE)),
         # ** spans the nested scopes on every linux system. it also matches zero
-        # segments, so the scope and member segments keep it off top level
-        # packages, which would otherwise make it conflict with the glob above
+        # segments, and the scope and member segments keep it off top level
+        # packages, where it would conflict with the glob above
         ("legacyPackages.*-linux.*.*.**", Settings(reclaim=Reclaim.HOLSTER)),
         include=("legacyPackages.*.**",),
     )
@@ -508,7 +508,7 @@ def test_every_settings_problem_is_reported_in_one_run(
 def test_standard_runners_override_runner_settings(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # a fork pull request gets no ATELIER_RUNNERS, so its cells build on the
+    # a fork pull request gets no ATELIER_RUNNERS and its cells build on the
     # standard runners. an unset reclaim takes the standard runner's default,
     # an explicit one is kept
     objects = [
