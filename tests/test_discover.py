@@ -238,9 +238,10 @@ def test_root_threads_into_eval_and_installables(monkeypatch) -> None:
     chunks, _skipped = discover(rules, [], None, 2)
     assert seen["flake"] == "./nixos#"
     built = [c for chunk in chunks for c in json.loads(chunk.cells)["include"]]
+    # cells come in label order, whatever order evaluation reported them in
     assert [c["installable"] for c in built] == [
-        "./nixos#packages.x86_64-linux.hello",
         "./nixos#nixosConfigurations.baldy.config.system.build.toplevel",
+        "./nixos#packages.x86_64-linux.hello",
     ]
 
 
@@ -703,4 +704,31 @@ def test_names_holding_dots_are_selected_and_quoted(
             '.#nixosConfigurations."web.example.com".config.system.build.toplevel',
         ),
         ('packages.x86_64-linux."foo.bar"', '.#packages.x86_64-linux."foo.bar"'),
+    ]
+
+
+def test_cells_and_skips_do_not_depend_on_evaluation_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # workers finish in any order, and a cell must keep its chunk and check name
+    objects = [
+        *(_obj(f"packages.x86_64-linux.p{i:03}") for i in range(MATRIX_CHUNK + 4)),
+        _obj("packages.x86_64-linux.broken", error="error: boom"),
+        _obj("packages.x86_64-linux.done", status="cached"),
+        _obj("packages.x86_64-linux.arm", error="is marked as broken"),
+    ]
+    rules = _rules(exclude=("checks.*.*",))
+    runs = set()
+    for order in (objects, objects[::-1], objects[1::2] + objects[::2]):
+        monkeypatch.setattr(nix, "evaluate", lambda *_a, _o=order, **_k: _o)
+        chunks, skipped = discover(rules, [], None, 2)
+        runs.add((tuple(chunks), tuple(skipped)))
+    assert len(runs) == 1
+    (chunks, skipped), = runs
+    first = [c["label"] for c in json.loads(chunks[0].cells)["include"]]
+    assert first == sorted(first)
+    assert [s.label for s in skipped] == [
+        "checks.*.*",
+        "packages.x86_64-linux.arm",
+        "packages.x86_64-linux.done",
     ]

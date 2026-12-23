@@ -318,12 +318,21 @@ def discover(
         for pattern in rules.exclude
     ]
 
-    cells = [
-        *_build_cells(buildable, rules, allowed, standard_runners),
-        *(_failure_cell(job) for job in genuine),
-    ]
-    return _chunks(cells), [
-        *(_skip(job) for job in skipped),
-        *(_cached_skip(job) for job in cached),
-        *excluded_skips,
-    ]
+    # nix-eval-jobs workers report in completion order. sorting keeps each cell
+    # in the same chunk, and its check under the same name, from run to run
+    cells = sorted(
+        [
+            *_build_cells(buildable, rules, allowed, standard_runners),
+            *(_failure_cell(job) for job in genuine),
+        ],
+        key=lambda cell: (cell.label, cell.system),
+    )
+    skips = sorted(
+        [
+            *(_skip(job) for job in skipped),
+            *(_cached_skip(job) for job in cached),
+            *excluded_skips,
+        ],
+        key=lambda skip: (skip.label, skip.system),
+    )
+    return _chunks(cells), skips
