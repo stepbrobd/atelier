@@ -429,3 +429,34 @@ def test_select_isolates_a_failing_child_from_its_siblings() -> None:
         "scope": ["bad", "fine"],
         "fine": "fine",
     }
+
+
+def test_select_denylist_spares_the_root_of_author_named_sets() -> None:
+    # lib and pkgs are nixpkgs plumbing inside legacyPackages and nested scopes,
+    # but at the root of packages or checks they are the author's own names
+    select = _build_select(["x86_64-linux"], ["packages", "checks", "legacyPackages"], [])
+    flake = """
+      let drv = name: { type = "derivation"; inherit name; }; in
+      {
+        outputs.packages.x86_64-linux = {
+          lib = drv "lib";
+          scope = { lib = { }; pkgs = { }; ok = drv "ok"; };
+        };
+        outputs.checks.x86_64-linux.lib = drv "check-lib";
+        outputs.legacyPackages.x86_64-linux = { lib = { }; top = drv "top"; };
+      }
+    """
+    query = """
+      {
+        packages = builtins.attrNames s."packages.x86_64-linux";
+        scope = builtins.attrNames s."packages.x86_64-linux".scope;
+        checks = builtins.attrNames s."checks.x86_64-linux";
+        legacy = builtins.attrNames s."legacyPackages.x86_64-linux";
+      }
+    """
+    assert _eval_select(select, flake, query) == {
+        "packages": ["lib", "scope"],
+        "scope": ["ok"],
+        "checks": ["lib"],
+        "legacy": ["top"],
+    }

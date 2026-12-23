@@ -85,7 +85,8 @@ MATRIX_CHUNK: Final[int] = 256
 # referential aliases (marked recurseForDerivations = false) are dropped
 # structurally by the select itself, so only the attrset valued plumbing that
 # carries no such marker needs naming here. these names never collide with a real
-# nixpkgs package, so denylisting them cannot hide a buildable attribute.
+# nixpkgs package. the root of packages, checks and devShells holds names the
+# flake author chose, where a check called lib is plausible, and is exempt
 SCOPE_DENYLIST: Final[tuple[str, ...]] = (
     "lib",
     "pkgs",
