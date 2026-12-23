@@ -824,3 +824,37 @@ def test_outputs_decodes_a_timeout_stderr(
     out = capsys.readouterr().out
     assert "error: line one\nline two" in out
     assert "b'" not in out
+
+
+def test_mode_final_drains_each_backend_on_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the drain used to run backends in turn, so a stalled first cache could
+    # use up the step's time limit before the others pushed at all
+    spool = tmp_path / "spool"
+    spool.write_text("/nix/store/aaa-x\n")
+    monkeypatch.delenv("BUILD_OUTCOME", raising=False)
+    fast_pushed = threading.Event()
+    seen_while_stalled: list[bool] = []
+
+    class Stalled:
+        name = "Stalled"
+
+        def setup(self) -> None:
+            pass
+
+        def push(self, paths: list[str]) -> None:
+            seen_while_stalled.append(fast_pushed.wait(5))
+
+    class Fast:
+        name = "Fast"
+
+        def setup(self) -> None:
+            pass
+
+        def push(self, paths: list[str]) -> None:
+            fast_pushed.set()
+
+    monkeypatch.setattr(stream, "backends", lambda: [Stalled(), Fast()])
+    mode_final(spool, tmp_path / "done", tmp_path / "pid", tmp_path / "log")
+    assert seen_while_stalled == [True]

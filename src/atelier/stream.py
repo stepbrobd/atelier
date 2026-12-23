@@ -398,9 +398,18 @@ def mode_final(spool: Path, done: Path, pidfile: Path, log: Path) -> None:
     paths = list(dict.fromkeys(paths))
     if not paths:
         return
-    for b in backends():
-        if ready(b):
-            push(b, paths)
+    # one thread per backend, as in stream mode, so a stalled cache cannot use
+    # up the step's time limit before the others have pushed
+    threads = [threading.Thread(target=_drain, args=(b, paths)) for b in backends()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+
+def _drain(backend: Backend, paths: list[str]) -> None:
+    if ready(backend):
+        push(backend, paths)
 
 
 def main() -> int:
