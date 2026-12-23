@@ -6,7 +6,8 @@ from pathlib import Path
 import click
 
 from atelier import discover as _discover
-from atelier.rules import defaults, load
+from atelier.rules import authorized_runners, defaults, load
+from atelier.types import ConfigError
 
 _PROG = "atelier"
 _CTX = {"help_option_names": ["-h", "--help"]}
@@ -84,8 +85,27 @@ def cli() -> None:
     help="Number of nix-eval-jobs workers (defaults to one per 4 GiB of RAM, "
     "minus one for headroom, since each worker may use up to 4 GiB).",
 )
+@click.option(
+    "--runners",
+    default="",
+    envvar="ATELIER_RUNNERS",
+    help="JSON object mapping a system to the custom runner labels its cells "
+    "may use (empty means none).",
+)
+@click.option(
+    "--standard-runners",
+    is_flag=True,
+    envvar="ATELIER_STANDARD_RUNNERS",
+    help="Build every cell on its system's standard runner, ignoring runner settings.",
+)
 def discover(
-    rules_path: Path, flake: str, systems: str, only: str, workers: int
+    rules_path: Path,
+    flake: str,
+    systems: str,
+    only: str,
+    workers: int,
+    runners: str,
+    standard_runners: bool,
 ) -> None:
     """
     Evaluate the flake and emit the build matrix and skipped attributes.
@@ -95,17 +115,30 @@ def discover(
 
     The rule file is optional: when it is absent the flake is evaluated with the
     built-in defaults, so a repository need not ship an `atelier.toml`.
+
+    An invalid setting or runner authorization prints one error annotation per
+    problem and exits 1 without emitting outputs.
     """
-    if rules_path.exists():
-        rules = load(rules_path)
-    else:
-        click.echo(
-            f"::notice::No rule file at {rules_path}, evaluating with built-in defaults",
-            err=True,
+    try:
+        if rules_path.exists():
+            rules = load(rules_path)
+        else:
+            click.echo(
+                f"::notice::No rule file at {rules_path}, evaluating with built-in defaults",
+                err=True,
+            )
+            rules = defaults()
+        allowed = authorized_runners(runners)
+        enabled = [part.strip() for part in systems.split(",") if part.strip()]
+        chunks, skipped = _discover.discover(
+            rules, enabled, only or None, workers, flake, allowed, standard_runners
         )
-        rules = defaults()
-    enabled = [part.strip() for part in systems.split(",") if part.strip()]
-    chunks, skipped = _discover.discover(rules, enabled, only or None, workers, flake)
+    except ConfigError as err:
+        # every printed line starts with the annotation, so a newline inside a
+        # rule file pattern cannot begin a workflow command of its own
+        for line in str(err).splitlines():
+            click.echo(f"::error::{line}", err=True)
+        raise SystemExit(1) from None
 
     cells = sum(len(json.loads(chunk.cells)["include"]) for chunk in chunks)
     click.echo(

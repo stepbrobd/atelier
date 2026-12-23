@@ -6,6 +6,7 @@ from click.testing import CliRunner
 
 from atelier.cli import _FALLBACK_WORKERS, _default_workers, _workers_for_memory, cli
 from atelier.rules import defaults
+from atelier.types import ConfigError
 
 GIB = 1024**3
 
@@ -86,3 +87,102 @@ def test_discover_loads_an_existing_rule_file(
     assert result.exit_code == 0
     assert disc.call_args.args[0].systems == ("aarch64-darwin",)
     assert "No rule file" not in result.stderr
+
+
+def test_discover_passes_runner_authorization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    with mock.patch("atelier.cli._discover.discover", return_value=([], [])) as disc:
+        result = runner.invoke(
+            cli,
+            [
+                "discover",
+                "--runners",
+                '{"x86_64-linux": ["big-x64"]}',
+                "--standard-runners",
+            ],
+            catch_exceptions=False,
+        )
+    assert result.exit_code == 0
+    assert disc.call_args.args[5:] == (frozenset({("x86_64-linux", "big-x64")}), True)
+
+
+def test_discover_defaults_to_no_custom_runners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ATELIER_RUNNERS", raising=False)
+    monkeypatch.delenv("ATELIER_STANDARD_RUNNERS", raising=False)
+    runner = CliRunner()
+    with mock.patch("atelier.cli._discover.discover", return_value=([], [])) as disc:
+        result = runner.invoke(cli, ["discover"], catch_exceptions=False)
+    assert result.exit_code == 0
+    assert disc.call_args.args[5:] == (frozenset(), False)
+
+
+def test_discover_reads_runner_authorization_from_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    env = {
+        "ATELIER_RUNNERS": '{"aarch64-linux": ["big-arm"]}',
+        "ATELIER_STANDARD_RUNNERS": "false",
+    }
+    with mock.patch("atelier.cli._discover.discover", return_value=([], [])) as disc:
+        result = runner.invoke(cli, ["discover"], env=env, catch_exceptions=False)
+    assert result.exit_code == 0
+    assert disc.call_args.args[5:] == (frozenset({("aarch64-linux", "big-arm")}), False)
+
+
+def test_discover_annotates_invalid_settings_and_emits_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    (tmp_path / "atelier.toml").write_text(
+        '[settings]\n"packages.*.*" = { reclaim = "nuke" }\n'
+    )
+    runner = CliRunner()
+    with mock.patch("atelier.cli._discover.discover") as disc:
+        result = runner.invoke(cli, ["discover"], catch_exceptions=False)
+    assert result.exit_code == 1
+    assert result.stderr.startswith("::error::Setting packages.*.* reclaim must be one of")
+    disc.assert_not_called()
+    assert not output.exists()
+
+
+def test_discover_annotates_unauthorized_runner_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    with mock.patch("atelier.cli._discover.discover") as disc:
+        result = runner.invoke(
+            cli, ["discover", "--runners", '["big-x64"]'], catch_exceptions=False
+        )
+    assert result.exit_code == 1
+    assert "::error::ATELIER_RUNNERS must be a JSON object" in result.stderr
+    disc.assert_not_called()
+
+
+def test_discover_prefixes_every_problem_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a pattern carrying a newline must not start a workflow command of its own
+    monkeypatch.chdir(tmp_path)
+    problem = "Conflicting runner for a\n::warning::spoofed: x sets y"
+    runner = CliRunner()
+    with mock.patch(
+        "atelier.cli._discover.discover", side_effect=ConfigError(problem)
+    ):
+        result = runner.invoke(cli, ["discover"], catch_exceptions=False)
+    assert result.exit_code == 1
+    lines = [line for line in result.stderr.splitlines() if not line.startswith("::notice::")]
+    assert lines == [
+        "::error::Conflicting runner for a",
+        "::error::::warning::spoofed: x sets y",
+    ]
