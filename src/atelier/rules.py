@@ -207,8 +207,17 @@ def included_below(path: str, rules: Rules) -> bool:
 
 
 def excluded(path: str, rules: Rules) -> bool:
-    """True when `path` matches any exclude glob."""
-    return any(matches(pattern, path) for pattern in rules.exclude)
+    """True when an exclude glob matches `path` or one of its ancestors.
+
+    An exclude drops the attribute it names and everything below it, the same
+    subtree pruning removes before evaluation for a literal exclude.
+    """
+    segments = path.split(".")
+    return any(
+        _match_segments(pattern.split("."), segments[:end])
+        for pattern in rules.exclude
+        for end in range(1, len(segments) + 1)
+    )
 
 
 def _agree[T](
@@ -295,10 +304,10 @@ def prunable_excludes(rules: Rules) -> dict[str, dict[str, dict[str, Any]]]:
 
     Handles ``<set>.<sys>.<path...>`` excludes where ``<sys>`` is ``*`` (all
     systems) or a literal system and every path segment is literal (no glob
-    metacharacters), at any depth. A trailing ``**`` also qualifies because the
-    parent it names is an attrset and never buildable itself, so dropping the
-    parent removes exactly the leaves the glob would drop after evaluation. The
-    select expression ``removeAttrs`` the marked names while it recurses, so
+    metacharacters), at any depth, with or without a trailing ``**``. Dropping
+    the named attribute removes exactly the subtree ``excluded`` drops after
+    evaluation, which covers the attribute and everything below it. The select
+    expression ``removeAttrs`` the marked names while it recurses, and
     nix-eval-jobs never forces, fetches, or builds an excluded attribute. Any
     other glob stays a post-eval filter.
 

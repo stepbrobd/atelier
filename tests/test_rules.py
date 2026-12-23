@@ -503,3 +503,43 @@ def test_matches_below_finds_hidden_descendants(
     pattern: str, path: str, below: bool
 ) -> None:
     assert matches_below(pattern, path) is below
+
+
+def test_exclude_drops_the_named_attribute_and_its_subtree() -> None:
+    # a literal exclude is pruned before evaluation together with its subtree,
+    # so the post filter must drop the same subtree whether or not it is pruned
+    rules = Rules(
+        systems=(),
+        include=(),
+        exclude=("legacyPackages.*.scope", "legacyPackages.*-linux.other"),
+    )
+    assert excluded("legacyPackages.x86_64-linux.scope", rules)
+    assert excluded("legacyPackages.x86_64-linux.scope.member", rules)
+    assert excluded("legacyPackages.aarch64-linux.other.deep.member", rules)
+    assert not excluded("legacyPackages.x86_64-linux.scoped", rules)
+    assert not excluded("legacyPackages.x86_64-linux", rules)
+    assert not excluded("legacyPackages.aarch64-darwin.other.member", rules)
+
+
+def test_pruned_and_filtered_excludes_agree() -> None:
+    # every subtree pruning drops before evaluation is one the post filter
+    # drops too, for each pattern shape prunable_excludes accepts
+    excludes = (
+        "legacyPackages.*.scope",
+        "legacyPackages.x86_64-linux.pin.**",
+        "legacyPackages.*.nested.leaf",
+    )
+    rules = Rules(systems=(), include=(), exclude=excludes)
+    assert prunable_excludes(rules) == {
+        "legacyPackages": {
+            "*": {"scope": True, "nested": {"leaf": True}},
+            "x86_64-linux": {"pin": True},
+        }
+    }
+    for path in (
+        "legacyPackages.x86_64-linux.scope.a",
+        "legacyPackages.x86_64-linux.pin.a.b",
+        "legacyPackages.aarch64-linux.nested.leaf.a",
+    ):
+        assert excluded(path, rules)
+    assert not excluded("legacyPackages.x86_64-linux.nested.other", rules)

@@ -124,14 +124,19 @@ addressed by host as `<set>.<host>` and built through their
 `config.system.build.toplevel`. `formatter` is the derivation itself per system,
 addressed as `formatter.<system>`.
 
-Manual excludes drop an attribute from evaluation entirely. An exclude whose
+An exclude drops the attribute it matches together with everything below it,
+which means `legacyPackages.*.rocqPackages` and
+`legacyPackages.*.rocqPackages.**` both drop the whole scope. An exclude whose
 system segment is `*` or literal and whose remaining segments are literal, with
-or without a trailing `**`, will be removed from the scope before evaluation, so
-the attribute is never evaluated, fetched, or built and will silent broken
-derivation eval error. Every other glob is filtered after evaluation, which
-drops the attribute from the build matrix but still evaluates it. Broken and
-unsupported-platform attributes are detected from their eval error and reported
-as a skipped check rather than a build failure.
+or without a trailing `**`, is removed from the scope before evaluation. The
+attribute is then never evaluated, fetched, or built, and its evaluation error,
+if any, never shows up. Every other exclude, including a bare
+`<set>.<system>.**`, is applied after evaluation, which drops the attribute from
+the build matrix but still evaluates it. Broken and unsupported-platform
+attributes are detected from their eval error and reported as a skipped check
+rather than a build failure. An attribute set that fails to evaluate as a whole,
+such as a broken `packages.<system>`, becomes a failure cell named after the set
+whenever an include could select something inside it.
 
 ### Example
 
