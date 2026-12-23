@@ -1,8 +1,10 @@
+from itertools import permutations
 from pathlib import Path
 
 import pytest
 
 from atelier.rules import (
+    authorized_runners,
     defaults,
     excluded,
     include_max_depth,
@@ -10,13 +12,17 @@ from atelier.rules import (
     load,
     matches,
     prunable_excludes,
+    resolve,
 )
 from atelier.types import (
     DEFAULT_INCLUDE,
     DEFAULT_SYSTEMS,
     MAX_RECURSE_DEPTH,
     NIXOS_CACHE,
+    ConfigError,
+    Reclaim,
     Rules,
+    Settings,
 )
 
 
@@ -252,3 +258,227 @@ def test_prunable_excludes_parent_drop_beats_subtree() -> None:
     for exclude in ((deep, whole), (whole, deep)):
         rules = Rules(systems=(), include=(), exclude=exclude)
         assert prunable_excludes(rules) == want
+
+
+def test_settings_default_to_empty() -> None:
+    assert defaults().settings == ()
+
+
+def test_load_settings_keeps_unset_fields_unset(tmp_path: Path) -> None:
+    rules = load(
+        _write(
+            tmp_path,
+            "[settings]\n"
+            '"packages.*.*" = { reclaim = "off" }\n'
+            '"packages.x86_64-linux.example" = { runner = "big-x64", reclaim = "holster" }\n'
+            '"checks.*.*" = {}\n',
+        )
+    )
+    assert rules.settings == (
+        ("checks.*.*", Settings()),
+        ("packages.*.*", Settings(reclaim=Reclaim.OFF)),
+        (
+            "packages.x86_64-linux.example",
+            Settings(runner="big-x64", reclaim=Reclaim.HOLSTER),
+        ),
+    )
+
+
+def test_load_settings_ignores_table_order(tmp_path: Path) -> None:
+    lines = [
+        '"packages.*.*" = { reclaim = "off" }\n',
+        '"checks.*-linux.go-test" = { reclaim = "holster" }\n',
+        '"checks.x86_64-linux.netlink" = { reclaim = "rampage" }\n',
+    ]
+    loaded = {
+        load(_write(tmp_path, "[settings]\n" + "".join(order)))
+        for order in permutations(lines)
+    }
+    assert len(loaded) == 1
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ('"a.*" = { reclaim = "nuke" }', "Setting a.* reclaim must be one of off, "),
+        ('"a.*" = { reclaim = "Rampage" }', "reclaim must be one of"),
+        ('"a.*" = { reclaim = 3 }', "reclaim must be one of"),
+        ('"a.*" = { reclaim = false }', "reclaim must be one of"),
+        ('"a.*" = { runner = "" }', "Setting a.* runner must not be empty"),
+        ('"a.*" = { runner = "  " }', "runner must not be empty"),
+        ('"a.*" = { runner = ["x", "y"] }', "Setting a.* runner must be a string"),
+        ('"a.*" = { runners = "x" }', "Setting a.* has unknown field runners$"),
+        ('"a.*" = { reclaim = "off", os = "linux", cpu = 4 }', "unknown field cpu, os"),
+        ('"a.*" = "off"', "Setting a.* must be a table"),
+        # unquoted, the dots nest tables instead of forming one pattern
+        ('packages.x86_64-linux.a = { reclaim = "off" }', "quote the whole pattern"),
+    ],
+)
+def test_load_rejects_invalid_settings(tmp_path: Path, entry: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load(_write(tmp_path, f"[settings]\n{entry}\n"))
+
+
+def test_load_rejects_settings_that_are_not_a_table(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="Settings must be a table"):
+        load(_write(tmp_path, 'settings = ["packages.*.*"]\n'))
+
+
+def _with(*pairs: tuple[str, Settings]) -> Rules:
+    # deliberately unsorted, resolve must not depend on the order it is given
+    return Rules(systems=(), include=(), exclude=(), settings=pairs)
+
+
+_HELLO = "packages.x86_64-linux.hello"
+
+
+def test_resolve_without_a_match_is_unset() -> None:
+    rules = _with(("packages.aarch64-linux.*", Settings(reclaim=Reclaim.OFF)))
+    assert resolve(_HELLO, rules) == Settings()
+
+
+def test_resolve_star_spans_one_segment() -> None:
+    rules = _with(("legacyPackages.*.*", Settings(reclaim=Reclaim.OFF)))
+    assert resolve("legacyPackages.x86_64-linux.caddy", rules).reclaim == Reclaim.OFF
+    assert resolve("legacyPackages.x86_64-linux.ocamlPackages.dune", rules) == Settings()
+
+
+def test_resolve_globstar_spans_any_depth() -> None:
+    rules = _with(("legacyPackages.*-linux.**", Settings(reclaim=Reclaim.HOLSTER)))
+    for path in (
+        "legacyPackages.x86_64-linux.caddy",
+        "legacyPackages.aarch64-linux.rocqPackages_9_2.iris",
+        "legacyPackages.x86_64-linux.a.b.c.d",
+    ):
+        assert resolve(path, rules).reclaim == Reclaim.HOLSTER
+    assert resolve("legacyPackages.aarch64-darwin.caddy", rules) == Settings()
+
+
+def test_resolve_overlapping_globs_may_agree() -> None:
+    rules = _with(
+        ("packages.*.*", Settings(reclaim=Reclaim.OFF)),
+        ("packages.x86_64-linux.*", Settings(reclaim=Reclaim.OFF)),
+        ("**", Settings(reclaim=Reclaim.OFF)),
+    )
+    assert resolve(_HELLO, rules) == Settings(reclaim=Reclaim.OFF)
+
+
+def test_resolve_fields_independently_across_globs() -> None:
+    rules = _with(
+        ("packages.*.*", Settings(reclaim=Reclaim.CARVE)),
+        ("packages.x86_64-linux.*", Settings(runner="big-x64")),
+    )
+    assert resolve(_HELLO, rules) == Settings(runner="big-x64", reclaim=Reclaim.CARVE)
+
+
+def test_resolve_literal_overrides_globs_for_the_fields_it_sets() -> None:
+    rules = _with(
+        ("packages.*.*", Settings(runner="glob-runner", reclaim=Reclaim.CARVE)),
+        ("packages.*.hello", Settings(reclaim=Reclaim.CLEAVE)),
+        (_HELLO, Settings(reclaim=Reclaim.RAMPAGE)),
+    )
+    # the literal settles reclaim despite the disagreeing globs, and the runner
+    # it leaves unset still comes from the glob
+    assert resolve(_HELLO, rules) == Settings(
+        runner="glob-runner", reclaim=Reclaim.RAMPAGE
+    )
+
+
+def test_resolve_literal_applies_to_its_exact_path_only() -> None:
+    rules = _with((_HELLO, Settings(reclaim=Reclaim.OFF)))
+    assert resolve(f"{_HELLO}2", rules) == Settings()
+    assert resolve(f"{_HELLO}.nested", rules) == Settings()
+
+
+def test_resolve_literal_does_not_settle_another_field() -> None:
+    rules = _with(
+        ("packages.*.*", Settings(runner="one")),
+        ("packages.x86_64-linux.*", Settings(runner="two")),
+        (_HELLO, Settings(reclaim=Reclaim.OFF)),
+    )
+    with pytest.raises(ConfigError, match=r"^Conflicting runner for "):
+        resolve(_HELLO, rules)
+
+
+def test_resolve_conflict_names_attribute_field_patterns_and_values() -> None:
+    rules = _with(
+        ("packages.x86_64-linux.*", Settings(reclaim=Reclaim.RAMPAGE)),
+        ("packages.*.hello", Settings(reclaim=Reclaim.HOLSTER)),
+        ("packages.*.*", Settings(reclaim=Reclaim.HOLSTER)),
+    )
+    with pytest.raises(ConfigError) as err:
+        resolve(_HELLO, rules)
+    assert str(err.value) == (
+        "Conflicting reclaim for packages.x86_64-linux.hello: "
+        "packages.*.* sets holster, packages.*.hello sets holster, "
+        "packages.x86_64-linux.* sets rampage"
+    )
+
+
+def test_resolve_reports_every_conflicting_field() -> None:
+    rules = _with(
+        ("packages.*.*", Settings(runner="one", reclaim=Reclaim.OFF)),
+        ("packages.*.hello", Settings(runner="two", reclaim=Reclaim.CARVE)),
+    )
+    with pytest.raises(ConfigError) as err:
+        resolve(_HELLO, rules)
+    assert [line.split(":")[0] for line in str(err.value).splitlines()] == [
+        f"Conflicting runner for {_HELLO}",
+        f"Conflicting reclaim for {_HELLO}",
+    ]
+
+
+def test_resolve_is_independent_of_rule_order() -> None:
+    agreeing = [
+        ("packages.*.*", Settings(reclaim=Reclaim.CARVE)),
+        ("packages.x86_64-linux.*", Settings(runner="big-x64")),
+        (_HELLO, Settings(reclaim=Reclaim.OFF)),
+        ("**", Settings(runner="big-x64")),
+    ]
+    assert {resolve(_HELLO, _with(*order)) for order in permutations(agreeing)} == {
+        Settings(runner="big-x64", reclaim=Reclaim.OFF)
+    }
+    conflicting = [
+        ("packages.*.*", Settings(reclaim=Reclaim.CARVE)),
+        ("packages.*.hello", Settings(reclaim=Reclaim.OFF)),
+        ("**", Settings(reclaim=Reclaim.RAMPAGE)),
+    ]
+    messages = set()
+    for order in permutations(conflicting):
+        with pytest.raises(ConfigError) as err:
+            resolve(_HELLO, _with(*order))
+        messages.add(str(err.value))
+    assert len(messages) == 1
+
+
+def test_authorized_runners_empty_allows_nothing() -> None:
+    assert authorized_runners("") == frozenset()
+    assert authorized_runners("  \n") == frozenset()
+    assert authorized_runners("{}") == frozenset()
+
+
+def test_authorized_runners_pairs_each_label_with_its_system() -> None:
+    allowed = authorized_runners(
+        '{"x86_64-linux": ["big-x64", "huge-x64"], "aarch64-darwin": ["mac-xl"]}'
+    )
+    assert allowed == frozenset({
+        ("x86_64-linux", "big-x64"),
+        ("x86_64-linux", "huge-x64"),
+        ("aarch64-darwin", "mac-xl"),
+    })
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("x86_64-linux=big", "is not valid JSON"),
+        ('["big-x64"]', "must be a JSON object"),
+        ('{"riscv64-linux": ["big"]}', "unsupported system riscv64-linux"),
+        ('{"x86_64-linux": "big-x64"}', "entry x86_64-linux must be a list"),
+        ('{"x86_64-linux": [""]}', "label for x86_64-linux must not be empty"),
+        ('{"x86_64-linux": [7]}', "label for x86_64-linux must be a string"),
+    ],
+)
+def test_authorized_runners_rejects_malformed_values(text: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        authorized_runners(text)

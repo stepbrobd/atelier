@@ -1,6 +1,9 @@
 import fnmatch
+import json
 import posixpath
 import tomllib
+from collections.abc import Sequence
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +14,15 @@ from atelier.types import (
     MAX_RECURSE_DEPTH,
     NIXOS_CACHE,
     PER_SYSTEM_SETS,
+    RUNNERS,
+    ConfigError,
+    Reclaim,
     Rules,
+    Settings,
 )
 
 _GLOB_CHARS = frozenset("*?[]")
+_SETTING_FIELDS = frozenset({"runner", "reclaim"})
 
 
 def _normalize_root(root: object) -> str:
@@ -32,6 +40,55 @@ def _normalize_root(root: object) -> str:
     return normalized
 
 
+def _label(value: object, where: str) -> str:
+    """Validate one opaque runner label."""
+    if not isinstance(value, str):
+        raise ConfigError(f"{where} must be a string")
+    if not value.strip():
+        raise ConfigError(f"{where} must not be empty")
+    return value
+
+
+def _reclaim(value: object, where: str) -> Reclaim:
+    """Validate a reclaim level, compared case sensitively."""
+    if isinstance(value, str) and value in Reclaim:
+        return Reclaim(value)
+    levels = ", ".join(level.value for level in Reclaim)
+    raise ConfigError(f"{where} must be one of {levels}")
+
+
+def _setting(pattern: str, entry: object) -> Settings:
+    """Validate the settings one pattern configures.
+
+    TOML has no null, so an absent key is the only way to leave a field
+    unspecified and ``None`` never stands for an explicit value.
+    """
+    where = f"Setting {pattern}"
+    if not isinstance(entry, dict):
+        raise ConfigError(f"{where} must be a table")
+    unknown = sorted(set(entry) - _SETTING_FIELDS)
+    if unknown:
+        # an unquoted dotted pattern parses as nested tables, so its first
+        # segment shows up here with the next segment as a field
+        nested = any(isinstance(entry[name], dict) for name in unknown)
+        hint = ", quote the whole pattern as one key" if nested else ""
+        raise ConfigError(f"{where} has unknown field {', '.join(unknown)}{hint}")
+    runner = entry.get("runner")
+    reclaim = entry.get("reclaim")
+    return Settings(
+        runner=None if runner is None else _label(runner, f"{where} runner"),
+        reclaim=None if reclaim is None else _reclaim(reclaim, f"{where} reclaim"),
+    )
+
+
+def _settings(table: object) -> tuple[tuple[str, Settings], ...]:
+    """Validate the ``[settings]`` table into pattern and settings pairs."""
+    if not isinstance(table, dict):
+        raise ConfigError("Settings must be a table mapping a pattern to its settings")
+    pairs = [(pattern, _setting(pattern, entry)) for pattern, entry in table.items()]
+    return tuple(sorted(pairs, key=itemgetter(0)))
+
+
 def _build(data: dict[str, Any]) -> Rules:
     """Build ``Rules`` from parsed toml, falling back to defaults for omitted keys.
 
@@ -46,6 +103,7 @@ def _build(data: dict[str, Any]) -> Rules:
         substituters=frozenset(data.get("substituters", ())) | {NIXOS_CACHE},
         trusted_public_keys=frozenset(data.get("trusted-public-keys", ())),
         root=_normalize_root(data.get("root", ".")),
+        settings=_settings(data.get("settings", {})),
     )
 
 
@@ -121,6 +179,85 @@ def included(path: str, rules: Rules) -> bool:
 def excluded(path: str, rules: Rules) -> bool:
     """True when `path` matches any exclude glob."""
     return any(matches(pattern, path) for pattern in rules.exclude)
+
+
+def _agree[T](
+    path: str, name: str, literal: T | None, globs: Sequence[tuple[str, T | None]]
+) -> tuple[T | None, str | None]:
+    """One field's value for `path` and the conflict that blocks it, if any.
+
+    A literal pattern's value wins outright. Otherwise every matching glob that
+    sets the field must set the same value, as no glob outranks another.
+    """
+    if literal is not None:
+        return literal, None
+    found = sorted(
+        ((pattern, value) for pattern, value in globs if value is not None),
+        key=itemgetter(0),
+    )
+    if len({value for _pattern, value in found}) > 1:
+        detail = ", ".join(f"{pattern} sets {value}" for pattern, value in found)
+        return None, f"Conflicting {name} for {path}: {detail}"
+    return (found[0][1] if found else None), None
+
+
+def resolve(path: str, rules: Rules) -> Settings:
+    """Resolve the settings of a full attribute path, one field at a time.
+
+    A pattern free of glob characters is literal and applies only to the
+    identical path, so at most one literal pattern applies. Its fields override
+    the globs, and a field it leaves unset falls to the matching globs, which
+    must agree. The result depends on the set of matching patterns only, never
+    on their order in the rule file. Raises ``ConfigError`` naming every
+    conflicting field.
+    """
+    literal = Settings()
+    globs: list[tuple[str, Settings]] = []
+    for pattern, setting in rules.settings:
+        if not _GLOB_CHARS.isdisjoint(pattern):
+            if matches(pattern, path):
+                globs.append((pattern, setting))
+        elif pattern == path:
+            literal = setting
+    runner, runner_conflict = _agree(
+        path, "runner", literal.runner, [(p, s.runner) for p, s in globs]
+    )
+    reclaim, reclaim_conflict = _agree(
+        path, "reclaim", literal.reclaim, [(p, s.reclaim) for p, s in globs]
+    )
+    conflicts = [c for c in (runner_conflict, reclaim_conflict) if c is not None]
+    if conflicts:
+        raise ConfigError("\n".join(conflicts))
+    return Settings(runner=runner, reclaim=reclaim)
+
+
+def authorized_runners(text: str) -> frozenset[tuple[str, str]]:
+    """Parse the custom runner labels trusted configuration allows per system.
+
+    `text` is a JSON object mapping a system to a list of runner labels, as
+    held by the ``ATELIER_RUNNERS`` repository variable. Empty text authorizes
+    nothing. The result holds one ``(system, label)`` pair per allowed label,
+    so a label allowed for one system is not allowed for another.
+    """
+    if not text.strip():
+        return frozenset()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as err:
+        raise ConfigError(f"ATELIER_RUNNERS is not valid JSON: {err}") from None
+    if not isinstance(data, dict):
+        raise ConfigError(
+            "ATELIER_RUNNERS must be a JSON object mapping a system to a list of labels"
+        )
+    pairs: set[tuple[str, str]] = set()
+    for system, labels in data.items():
+        if system not in RUNNERS:
+            raise ConfigError(f"ATELIER_RUNNERS names unsupported system {system}")
+        if not isinstance(labels, list):
+            raise ConfigError(f"ATELIER_RUNNERS entry {system} must be a list of labels")
+        where = f"ATELIER_RUNNERS label for {system}"
+        pairs.update((system, _label(label, where)) for label in labels)
+    return frozenset(pairs)
 
 
 def prunable_excludes(rules: Rules) -> dict[str, dict[str, dict[str, Any]]]:

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Final
 
 # nix system to github hosted runner label
@@ -9,6 +10,20 @@ RUNNERS: Final[dict[str, str]] = {
     "aarch64-linux": "ubuntu-24.04-arm",  # no ubuntu-latest-arm label exists
     "aarch64-darwin": "macos-latest",
 }
+
+
+class Reclaim(StrEnum):
+    """How much disk space a build cell frees before Nix is installed."""
+
+    OFF = "off"
+    # nothing-but-nix hatchet protocols, linux only
+    HOLSTER = "holster"
+    CARVE = "carve"
+    CLEAVE = "cleave"
+    RAMPAGE = "rampage"
+    # the composite action's own macos cleanup, darwin only
+    PURGE = "purge"
+
 
 # runner for a cell whose system is unknown, e.g. a config that failed to
 # evaluate so nix-eval-jobs produced no derivation and thus no system
@@ -79,6 +94,25 @@ SKIP_PATTERN: Final[str] = (
 )
 
 
+class ConfigError(ValueError):
+    """An invalid setting or runner authorization, one problem per line."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    """
+    Execution settings of a build cell, ``None`` where nothing sets a field.
+
+    One instance holds what a single ``[settings]`` pattern configures, another
+    what every pattern matching an attribute resolves to. Settings choose where
+    and how a cell runs, never whether an attribute is built.
+    """
+
+    # one opaque github actions runner label
+    runner: str | None = None
+    reclaim: Reclaim | None = None
+
+
 @dataclass(frozen=True)
 class Rules:
     """A parsed atelier rule file."""
@@ -96,6 +130,9 @@ class Rules:
     # the flake sits at the repository root. evaluation and every build cell's
     # installable are addressed through it, e.g. `./nixos#<attr>`
     root: str = "."
+    # glob pattern and the settings it configures, sorted by pattern so the
+    # table's order in the rule file never changes a resolution
+    settings: tuple[tuple[str, Settings], ...] = ()
 
 
 @dataclass(frozen=True)
