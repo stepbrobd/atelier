@@ -19,11 +19,12 @@ The `atelier` name is stolen from
 (great manga/anime btw, I caught up with the manga in a little less than a week,
 that's how good it is).
 
-Atelier evaluates a flake and fans out one native build per derivation across
-GitHub-hosted runners, each surfaced as its own check run with live logs. An
-optional rule file `atelier.toml` at the repo root selects what to build with
-dotted glob patterns (similar to garnix, rip) matched against the full flake
-attribute path; with no rule file, the built-in defaults apply.
+Atelier evaluates a flake and fans out one native build per derivation, each
+surfaced as its own check run with live logs, across GitHub Actions runners
+(GitHub-hosted unless you authorize others). An optional rule file
+`atelier.toml` at the repo root selects what to build with dotted glob patterns
+(similar to garnix, rip) matched against the full flake attribute path. With no
+rule file, the built-in defaults apply.
 
 See check status in [my config repo](https://github.com/stepbrobd/inc) (push
 target is secretless [niks3](https://github.com/Mic92/niks3) with GHA OIDC),
@@ -33,13 +34,15 @@ click on the green/yellow/red dot/cross associated with commits.
 
 Known limitations:
 
-- It is recommended that all users to setup a cache endpoint or all builds will
+- It is recommended that all users set up a cache endpoint, or all builds will
   be lost
 - Matrix jobs are independent, duplicate builds are expected. See more
   [here](https://github.com/stepbrobd/atelier/issues/1)
-- GitHub app created PRs will not trigger build. See example
-  [here](https://github.com/stepbrobd/inc/pull/200/checks). Do note that you can
-  invoke the action with in automated jobs like
+- PRs opened with a workflow's `GITHUB_TOKEN`, as the `github-actions` bot opens
+  them, will not trigger a build. See example
+  [here](https://github.com/stepbrobd/inc/pull/200/checks). A GitHub App
+  installation token or a personal access token does trigger one. Note that you
+  can invoke the action within automated jobs like
   [this](https://github.com/stepbrobd/inc/blob/e4e29f450f9614820aa1ee4cff9e18d1f13e9232/.github/workflows/bump.yaml#L146-L151)
   but the check status will only be associated with the commit, not the PR.
   However dependabot created PRs
@@ -87,7 +90,7 @@ Before building, atelier checks each attribute's outputs against `substituters`
 attribute already present in any of them is reported as a skipped check
 `Already in the binary cache` rather than built, so no runner is spun up to
 rebuild and re-push a path the cache already holds. Only outputs available from
-a shared cache are skipped; a path present solely on the eval runner still
+a shared cache are skipped. A path present solely on the eval runner still
 builds, since another runner could not substitute it.
 
 ### Supported systems
@@ -111,10 +114,11 @@ segment. Thus `legacyPackages.*.*` matches `legacyPackages.x86_64-linux.caddy`
 but not `legacyPackages.x86_64-linux.ocamlPackages.dune`, which needs the
 explicit `legacyPackages.*.ocamlPackages.*`.
 
-A `**` segment spans any number of segments (0 segment included), e.g.
-`legacyPackages.*.**` matches all attribute under a system at any nesting depth,
-and `legacyPackages.*.ocamlPackages.**` matches the scope itself and everything
-below it. `**` spans segments only when it is a whole segment. Inside a segment
+A `**` segment spans any number of segments, zero included, e.g.
+`legacyPackages.*.**` matches every attribute under a system at any nesting
+depth, and `legacyPackages.*.ocamlPackages.**` matches the scope itself and
+everything below it. Evaluation stops 12 segments deep, which bounds what `**`
+can reach. `**` spans segments only when it is a whole segment. Inside a segment
 it degrades to fnmatch's `*` and stops at the next dot, i.e. `foo**` is
 equivalent to `foo*`.
 
@@ -143,7 +147,9 @@ the build matrix but still evaluates it. Broken and unsupported-platform
 attributes are detected from their eval error and reported as a skipped check
 rather than a build failure. An attribute set that fails to evaluate as a whole,
 such as a broken `packages.<system>`, becomes a failure cell named after the set
-whenever an include could select something inside it.
+whenever an include could select something inside it. Each exclude pattern is
+reported as its own skipped check, `Excluded by rule`. A pull request from
+another repository posts no skipped checks, since its token cannot write them.
 
 ### Example
 
@@ -197,7 +203,8 @@ Settings decide where and how a cell runs, never what builds. Inclusion,
 exclusion, pruning before evaluation, deduplication, cache skips, the `attr` and
 system inputs and skipped checks behave exactly as without them. Settings apply
 to attributes that evaluated, were selected and are not cached. An evaluation
-failure cell keeps its standard runner and only reports the error.
+failure cell only reports the error, on its system's standard runner, or on
+`ubuntu-latest` for a host whose evaluation failed before it named a system.
 
 Each field resolves on its own, which lets one pattern set the runner and
 another the reclaim level of the same attribute:
@@ -245,7 +252,8 @@ Linux level on Darwin and `purge` on Linux are rejected. Discovery never
 reclaims. The composite action checks the level once more and fails the cell on
 any other value, which keeps an unknown value from ever reaching
 nothing-but-nix. Calling the action directly requires its `reclaim` input set to
-one of these levels.
+one of these levels. The input used to be a boolean: `true` becomes `rampage` on
+Linux and `purge` on macOS, and `false` becomes `off`.
 
 #### Custom runners
 
@@ -261,17 +269,24 @@ labels:
 ```
 
 `atelier.toml` comes from the commit under test, and any pull request can edit
-it. A pull request cannot change the variable, which means routing a cell to a
-custom runner always takes someone with access to the repository settings. A
-label authorized for one system never carries another system's cells, and the
-composite action fails a cell whose runner OS and architecture do not match its
-system.
+it. A pull request cannot change the variable, which keeps the rule file from
+routing a cell to a label nobody authorized. Authorization is per system: once a
+label is listed for a system, a pull request's rule file can route any attribute
+of that system to it. A label authorized for one system never carries another
+system's cells, and the composite action fails a cell whose runner OS and
+architecture do not match its system. An `ATELIER_RUNNERS` that is not valid
+fails discovery on every run, whether or not a setting names a runner.
 
-GitHub does not pass variables to workflows triggered by pull requests from
-forks. Atelier therefore builds every fork pull request cell on its system's
-standard runner, ignoring `runner` settings, and prints a notice with the number
-of cells moved. An explicit `reclaim` still applies there, and an unset one
-takes the standard runner's default.
+The variable limits where Atelier routes cells, not who reaches a runner. A pull
+request that edits the calling workflow can name any label in its own `runs-on`.
+Guard a runner with its runner group's repository access and with approval for
+workflows from fork pull requests.
+
+Atelier builds every cell of a pull request from another repository on its
+system's standard runner, ignoring `runner` settings, and prints a notice with
+the number of cells moved. So does a pull request whose head repository was
+deleted. An explicit `reclaim` still applies there, and an unset one takes the
+standard runner's default.
 
 Before authorizing a label, check that its runners meet these requirements:
 
@@ -279,13 +294,15 @@ Before authorizing a label, check that its runners meet these requirements:
   runners. Setup changes a kernel sysctl, the destructive levels delete
   preinstalled software, `/etc/nix/nix.conf` receives the job's GitHub token,
   cache tools land in the user profile, and a shared Nix store would let a later
-  job push paths an earlier job left behind.
+  job push paths an earlier job left behind. Every job also needs a Nix daemon
+  of its own, since setup resets the one spool where the post-build hook records
+  built paths.
 - What the GitHub-hosted images provide: passwordless `sudo`, `bash`, `python3`
-  3.12 or newer, systemd on Linux, and no preinstalled `/nix`. Every level other
-  than `off` runs nothing-but-nix, which fails on an image other than Ubuntu and
-  skips itself without loop devices. A custom runner therefore defaults to
-  `off`. Set a destructive level only where the image is discarded after the
-  job.
+  3.12 or newer, systemd on Linux, and no preinstalled `/nix`. Every Linux level
+  other than `off` runs nothing-but-nix, which fails on an image other than
+  Ubuntu and skips itself without loop devices. A custom runner therefore
+  defaults to `off`. Set a destructive level only where the image is discarded
+  after the job.
 - Access from your repository through the runner's group. Atelier cannot check
   this, and a cell whose label no runner serves waits in the queue until
   GitHub's 24 hour limit cancels it.
@@ -324,15 +341,20 @@ niks3:
 | `NIKS3_TOKEN`  | secret   | bearer token (optional, enables token auth) |
 
 niks3 authenticates with GitHub Actions OIDC by default: set only `NIKS3_SERVER`
-and grant the calling workflow `id-token: write` (see the example below). For
-OIDC the niks3 server must have a GitHub OIDC provider whose bound claims admit
-your repository. Setting the `NIKS3_TOKEN` secret instead switches to that
-static token and needs no `id-token` permission. Unlike Attic and Cachix, niks3
-has no separate cache name - the server URL identifies the cache.
+to an `https://` URL. For OIDC the niks3 server must have a GitHub OIDC provider
+whose bound claims admit your repository. Setting the `NIKS3_TOKEN` secret
+instead switches to that static token. Unlike Attic and Cachix, niks3 has no
+separate cache name, as the server URL identifies the cache. A runner without
+`niks3` installs it from `github:stepbrobd/inc#niks3`.
 
-Pushes happen on a push to your repository's default branch (or `master`) and on
-a run with `push: true`. Forked-PR runs never push. Caching is best-effort: a
-failed push to any backend is logged as a warning and never fails the build.
+The calling workflow must grant `id-token: write` whatever backend you use, or
+none. Atelier's build jobs request it for niks3, and GitHub rejects a caller
+that withholds it (see the example below).
+
+Once a backend is configured, every run pushes, pull request runs included,
+unless the caller sets `push: false`. A run for a pull request from another
+repository never pushes. Caching is best-effort: a failed or stalled push to any
+backend is logged as a warning and never fails the build.
 
 Uploads start while the build runs: a post-build hook records every locally
 built store path, and a background uploader pushes them to every configured
@@ -340,8 +362,8 @@ backend as they appear. After the build, a final drain re-pushes the full set
 plus the finished outputs' closure, so substituted dependencies missing from
 your cache still land there. A failed build pushes the paths it built before
 failing, and a cancelled or timed-out run keeps whatever was uploaded before the
-kill. On a self-hosted runner a cancelled cell can leave the background uploader
-running until the runner reaps job processes.
+kill. A newer run on the same ref cancels the one in progress, on the default
+branch too.
 
 ## Use it in your repo
 
@@ -353,9 +375,9 @@ the published flake, so your flake stays entirely your own.
 
 ### Call the reusable workflow (recommended)
 
-Add a thin workflow that calls atelier (optionally with an `atelier.toml` at
-your repository root to customize what is built; without one, the built-in
-defaults are used):
+Add a thin workflow that calls atelier, optionally with an `atelier.toml` at
+your repository root to customize what is built. Without one, the built-in
+defaults apply:
 
 ```yaml
 # .github/workflows/ci.yaml
@@ -375,9 +397,10 @@ permissions:
   # so skipped-attribute checks can be posted
   checks: write
 
-  # optional:
-  # so niks3 can push via OIDC (omit if you use NIKS3_TOKEN)
-  # id-token: write
+  # required:
+  # atelier's build jobs request it for niks3 OIDC pushes, and GitHub
+  # rejects a caller that does not grant it, whatever backend you use
+  id-token: write
 
 jobs:
   Atelier:
@@ -385,11 +408,9 @@ jobs:
     # you should carefully audit this code base and pin the action to a full commit SHA
     uses: stepbrobd/atelier/.github/workflows/discover.yaml@master
 
-    # uncomment the ones you need:
-    # without the secrets this job will build everything from scratch
-    # on every trigger and will not push to cache
-    # set a cache end point (preferable matching the one in `atelier.toml`)
-    # so that jobs can be skipped if they already exist in cache
+    # uncomment the ones your cache backend needs:
+    # without a backend nothing is pushed, and only attributes already on
+    # the rule file's substituters are skipped, so list your cache there too
 
     # secrets:
     #   ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
@@ -400,16 +421,35 @@ jobs:
 
 Map only the cache secrets you use. `secrets: inherit` is a tempting shortcut,
 but GitHub forwards inherited secrets only when the caller is in the **same
-organization or enterprise** as atelier - across accounts it silently passes
-nothing, so an explicit map is the portable choice. Configuration **variables**
-(`vars.ATTIC_CACHE` and friends) need no passing: GitHub resolves `vars` against
-_your_ repository automatically, so your cache name, token, and the pushes all
-stay yours. Pin `@master` to track the latest, or a tag/SHA (support added by
-[@JuneStepp](https://github.com/JuneStepp) in
+organization or enterprise** as atelier. Across accounts it silently passes
+nothing, which makes an explicit map the portable choice. Configuration
+**variables** (`vars.ATTIC_CACHE` and friends) need no passing: GitHub resolves
+`vars` against _your_ repository automatically, and your cache name and the
+pushes stay yours. Pin `@master` to track the latest, or a tag/SHA (support
+added by [@JuneStepp](https://github.com/JuneStepp) in
 [stepbrobd/atelier#15](https://github.com/stepbrobd/atelier/pull/15)) to pin a
-version. Make `Gate` the single required status in branch protection: it stays
-green whether the matrix is empty, every build passes, or attributes are
-skipped.
+version. By default the workflows run the atelier tool from their own commit.
+Pointing `tool`, `repository` or `ref` at a release older than the workflows
+fails discovery or every build cell. Make `Gate` the single required status in
+branch protection: it stays green whether the matrix is empty, every build
+passes, or attributes are skipped.
+
+### Workflow inputs
+
+Besides the installer, hook and push inputs below, `discover.yaml` takes:
+
+| input                                             | type    | default        | meaning                                                                   |
+| ------------------------------------------------- | ------- | -------------- | ------------------------------------------------------------------------- |
+| `rules`                                           | string  | `atelier.toml` | rule file path                                                            |
+| `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | boolean | `true`         | `false` drops the system from the rule file's `systems`, `true` adds none |
+| `attr`                                            | string  | `""`           | build only the attributes matching this glob, empty builds them all       |
+| `push`                                            | boolean | `true`         | push build results to the configured caches                               |
+| `workers`                                         | number  | `2`            | nix-eval-jobs workers, each of which may use about 4 GiB of memory        |
+| `tool`                                            | string  | `""`           | flake reference of the atelier tool, empty runs the workflow's commit     |
+| `repository`, `ref`                               | string  | `""`           | run the tool from `github:<repository>/<ref>` instead                     |
+
+`repository` and `ref` default to `stepbrobd/atelier` and `master` once either
+is set, and `tool` wins over both.
 
 ## Custom Nix installer
 
@@ -422,15 +462,22 @@ optional inputs change that without forking:
 | `extra-conf`      | string | `""`    | Extra `nix.conf` lines appended after Atelier's required settings   |
 
 Atelier separates installing Nix from configuring it. Whichever installer runs,
-Atelier applies its own required `nix.conf` afterwards (the GitHub access token,
-`experimental-features = nix-command flakes`, the build directory, the target
-`system`, the sandbox mode, and the post-build hook), then appends your
-`extra-conf` last. So a custom installer still ends up with a correctly
-configured daemon, and adding settings is independent of the installer choice.
-Use Nix's `extra-` prefixes to add to a list setting rather than replace it.
-With a binary cache configured it also sets `post-build-hook` to record built
-paths for streaming. A `post-build-hook` of your own in `extra-conf` wins and
-replaces streaming.
+Atelier applies its own required `nix.conf` afterwards, then appends your
+`extra-conf` last:
+
+- the GitHub access token and `experimental-features = nix-command flakes`
+- `accept-flake-config = true`, which applies the flake's own `nixConfig`
+- the build directory, the target `system` and the sandbox mode
+- `keep-going = true`, `fsync-metadata = false` and `http3 = true`
+- the rule file's `substituters` and `trusted-public-keys`
+- `post-build-hook`, which records built paths for streaming, when the built-in
+  push runs
+- the runner user in `extra-trusted-users`, for a custom installer only
+
+A custom installer therefore still ends up with a correctly configured daemon,
+and adding settings is independent of the installer choice. Use Nix's `extra-`
+prefixes to add to a list setting rather than replace it. A `post-build-hook` of
+your own in `extra-conf` wins and replaces streaming.
 
 The inputs apply to every job, so discovery and every build cell use the same
 Nix. Install Lix instead of upstream Nix and enable the pipe operator:
@@ -445,7 +492,7 @@ jobs:
         extra-experimental-features = pipe-operator
 ```
 
-Do note that Lix names the pipe-operator feature `pipe-operator` (singular),
+Note that Lix names the pipe-operator feature `pipe-operator` (singular),
 whereas upstream Nix names it `pipe-operators` (plural). Match your installer!
 See more about the discrepancy
 [here](https://discourse.nixos.org/t/lix-mismatch-in-feature-name-compared-to-nix/59879).
@@ -469,22 +516,24 @@ custom push command. Each is injected the same way as `install-command` using
 
 | input          | type   | default | runs on                   | when                                             |
 | -------------- | ------ | ------- | ------------------------- | ------------------------------------------------ |
-| `pre-install`  | string | `""`    | discovery and every build | first step, before Nix is installed              |
+| `pre-install`  | string | `""`    | discovery and every build | before disk reclaim and before Nix is installed  |
 | `post-install` | string | `""`    | discovery and every build | last step, after Nix is installed and configured |
-| `pre-push`     | string | `""`    | every build cell          | before the push, only when a push would happen   |
+| `pre-push`     | string | `""`    | every build cell          | before the push, see below                       |
 | `push-command` | string | `""`    | every build cell          | replaces the built-in cache push when set        |
-| `post-push`    | string | `""`    | every build cell          | after the push, only when a push would happen    |
+| `post-push`    | string | `""`    | every build cell          | after the push, see below                        |
 
 ### Install hooks
 
 `pre-install` and `post-install` bracket the entire Set Up Nix action, which
 runs both in the discovery (matrix generation) job and in every build cell.
 
-`pre-install` is the very first step, so it runs on a fresh runner before disk
-reclaim and before any installer.
+`pre-install` runs on a fresh runner before disk reclaim and before any
+installer. Two internal steps come first: the input check, which fails the cell
+on a bad `reclaim` level or a runner that does not match the cell's system, and
+the export of the action's own path.
 
-`post-install` is the very last step, so Nix is installed, configured, and ready
-to use. Neither is tied to `install-command`, so they fire whether the built-in
+`post-install` is the last step, when Nix is installed, configured, and ready to
+use. Neither is tied to `install-command`, and both fire whether the built-in
 installer or a custom one runs.
 
 ```yaml
@@ -499,7 +548,11 @@ jobs:
 ### Push hooks and a custom push
 
 `pre-push`, `post-push`, and `push-command` apply only to the build cells (the
-discovery job never pushes). They share the `push: true` guard.
+discovery job never pushes). They run while `push` is true, except for a pull
+request from another repository. `pre-push` and `post-push` run after a passing
+build, backend or not, and after a failing build when a built-in backend is
+configured. A failing hook or `push-command` fails the cell, unlike the built-in
+push.
 
 With built-in backends the push begins during the build, so `pre-push` runs
 before the final drain rather than before all push activity. Streamed batches
@@ -510,8 +563,9 @@ With `push-command` set, hook timing is unchanged.
 
 `push-command` replaces the built-in push exactly like `install-command`
 replaces the installer (set it and the native Attic/Cachix/niks3 push is
-skipped). The attribute being built is exposed as `INSTALLABLE`, so a command
-can resolve its own out-paths.
+skipped). The installable being built is exposed as `INSTALLABLE`
+(`./<root>#<attr>`, plus `.config.system.build.toplevel` for a host), and its
+attribute as `LABEL`, which lets a command resolve its own out-paths.
 
 ```yaml
 jobs:
@@ -530,7 +584,7 @@ The three push steps run with `INSTALLABLE` plus the Attic/Cachix/niks3
 **secrets** you mapped when calling the workflow, plus GitHub OIDC
 (`ACTIONS_ID_TOKEN_REQUEST_*`) when the caller grants `id-token: write`.
 
-A reusable workflow cannot receive a secret it does not declare, so authenticate
-a custom push with one of those, with OIDC, or with a no-auth endpoint. A
-brand-new credential (say `AWS_ACCESS_KEY_ID`) needs a fork that extends the
-workflow's `secrets:` interface.
+Atelier's workflows forward only those four secrets to the build cells.
+Authenticate a custom push with one of them, with OIDC, or with a no-auth
+endpoint. A brand-new credential (say `AWS_ACCESS_KEY_ID`) needs a fork that
+extends the workflows' `secrets:` interface.
