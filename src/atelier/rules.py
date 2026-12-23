@@ -164,6 +164,38 @@ def defaults() -> Rules:
     return _build({})
 
 
+def split_path(path: str) -> list[str]:
+    """Split a dotted attribute path or glob into its segments, as Nix does.
+
+    A double quoted run belongs to one segment, which lets ``a."b.c"`` name the
+    two segments ``a`` and ``b.c``. An unclosed quote runs to the end. Without
+    quotes this is a plain split on dots.
+    """
+    segments: list[str] = []
+    current: list[str] = []
+    quoted = False
+    for char in path:
+        if char == '"':
+            quoted = not quoted
+        elif char == "." and not quoted:
+            segments.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    segments.append("".join(current))
+    return segments
+
+
+def join_path(segments: Sequence[str]) -> str:
+    """Join attribute names into a path, quoting each name that holds a dot.
+
+    The result is the attribute's label and its installable fragment, which
+    Nix and `split_path` both read back into the same names. A name holding a
+    double quote has no such form.
+    """
+    return ".".join(f'"{name}"' if "." in name else name for name in segments)
+
+
 def _match_segments(pat: list[str], seg: list[str]) -> bool:
     """Match a list of glob segments against a list of path segments.
 
@@ -196,7 +228,7 @@ def matches(pattern: str, path: str) -> bool:
     ``legacyPackages.*.ocamlPackages.*``. A ``**`` segment spans any depth, so
     ``legacyPackages.*.**`` matches a package at any nesting under a system.
     """
-    return _match_segments(pattern.split("."), path.split("."))
+    return _match_segments(split_path(pattern), split_path(path))
 
 
 def _match_below(pat: list[str], seg: list[str]) -> bool:
@@ -221,7 +253,7 @@ def matches_below(pattern: str, path: str) -> bool:
     An evaluation error at an attribute set hides every attribute under it, and
     such an error matters to any include that could select one of them.
     """
-    return _match_below(pattern.split("."), path.split("."))
+    return _match_below(split_path(pattern), split_path(path))
 
 
 def include_max_depth(rules: Rules) -> int:
@@ -233,7 +265,7 @@ def include_max_depth(rules: Rules) -> int:
     """
     best = 1
     for pattern in rules.include:
-        segments = pattern.split(".")
+        segments = split_path(pattern)
         depth = MAX_RECURSE_DEPTH if "**" in segments else len(segments)
         best = max(best, depth)
     return min(best, MAX_RECURSE_DEPTH)
@@ -255,10 +287,10 @@ def excluded(path: str, rules: Rules) -> bool:
     An exclude drops the attribute it names and everything below it, the same
     subtree pruning removes before evaluation for a literal exclude.
     """
-    segments = path.split(".")
+    segments = split_path(path)
     return any(
-        _match_segments(pattern.split("."), segments[:end])
-        for pattern in rules.exclude
+        _match_segments(pattern, segments[:end])
+        for pattern in map(split_path, rules.exclude)
         for end in range(1, len(segments) + 1)
     )
 
@@ -365,7 +397,7 @@ def prunable_excludes(rules: Rules) -> dict[str, dict[str, dict[str, Any]]]:
     """
     out: dict[str, dict[str, dict[str, Any]]] = {}
     for pattern in rules.exclude:
-        parts = pattern.split(".")
+        parts = split_path(pattern)
         if parts[0] in CONFIG_SETS:
             path = parts[1:]
             if path and path[-1] == "**":

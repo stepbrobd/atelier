@@ -664,3 +664,25 @@ def test_error_at_a_set_root_respects_excludes_and_attr(
     chunks, _skipped = discover(_rules(), [], "packages.*.hello", 2)
     labels = [c["label"] for chunk in chunks for c in json.loads(chunk.cells)["include"]]
     assert labels == ["packages.x86_64-linux"]
+
+
+def test_names_holding_dots_are_selected_and_quoted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = [
+        {
+            "attrPath": ["nixosConfigurations", "web.example.com"],
+            "drvPath": "/nix/store/host.drv",
+            "system": "x86_64-linux",
+        },
+        {"attrPath": ["packages.x86_64-linux", "foo.bar"], "drvPath": "/nix/store/f.drv"},
+    ]
+    rules = _rules(include=("packages.*.*", "nixosConfigurations.*"))
+    cells, _skipped = _discover(monkeypatch, objects, rules)
+    assert sorted((c["label"], c["installable"]) for c in cells) == [
+        (
+            'nixosConfigurations."web.example.com"',
+            '.#nixosConfigurations."web.example.com".config.system.build.toplevel',
+        ),
+        ('packages.x86_64-linux."foo.bar"', '.#packages.x86_64-linux."foo.bar"'),
+    ]

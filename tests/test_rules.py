@@ -9,11 +9,13 @@ from atelier.rules import (
     excluded,
     include_max_depth,
     included,
+    join_path,
     load,
     matches,
     matches_below,
     prunable_excludes,
     resolve,
+    split_path,
 )
 from atelier.types import (
     DEFAULT_INCLUDE,
@@ -600,3 +602,40 @@ def test_pruned_and_filtered_excludes_agree() -> None:
     ):
         assert excluded(path, rules)
     assert not excluded("legacyPackages.x86_64-linux.nested.other", rules)
+
+
+@pytest.mark.parametrize(
+    ("path", "segments"),
+    [
+        ("packages.x86_64-linux.hello", ["packages", "x86_64-linux", "hello"]),
+        ('nixosConfigurations."web.example.com"', ["nixosConfigurations", "web.example.com"]),
+        ('a."b.c".d', ["a", "b.c", "d"]),
+        ('a."b', ["a", "b"]),
+        ("a..b", ["a", "", "b"]),
+    ],
+)
+def test_split_path_reads_quoted_names_as_nix_does(
+    path: str, segments: list[str]
+) -> None:
+    assert split_path(path) == segments
+
+
+def test_join_path_round_trips_names_holding_dots() -> None:
+    names = ["nixosConfigurations", "web.example.com"]
+    assert join_path(names) == 'nixosConfigurations."web.example.com"'
+    assert split_path(join_path(names)) == names
+    assert join_path(["packages", "x86_64-linux", "hello"]) == "packages.x86_64-linux.hello"
+
+
+def test_patterns_match_names_holding_dots() -> None:
+    host = 'nixosConfigurations."web.example.com"'
+    assert matches("nixosConfigurations.*", host)
+    assert matches(host, host)
+    assert matches('nixosConfigurations."web.*"', host)
+    assert not matches("nixosConfigurations.web.*", host)
+    rules = Rules(systems=(), include=(), exclude=(host,))
+    assert excluded(host, rules)
+    assert not excluded('nixosConfigurations."web.example.org"', rules)
+    assert prunable_excludes(rules) == {
+        "nixosConfigurations": {"*": {"web.example.com": True}}
+    }

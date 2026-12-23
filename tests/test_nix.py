@@ -460,3 +460,32 @@ def test_select_denylist_spares_the_root_of_author_named_sets() -> None:
         "checks": ["lib"],
         "legacy": ["top"],
     }
+
+
+def test_to_job_quotes_a_name_holding_a_dot() -> None:
+    # a host named after its domain used to split into extra segments, which no
+    # include matched, and its installable named attributes that do not exist
+    host = to_job({
+        "attrPath": ["nixosConfigurations", "web.example.com"],
+        "drvPath": "/nix/store/x-host.drv",
+        "system": "x86_64-linux",
+    })
+    assert host.path == 'nixosConfigurations."web.example.com"'
+    assert host.system == "x86_64-linux"
+    assert (
+        host.installable
+        == '.#nixosConfigurations."web.example.com".config.system.build.toplevel'
+    )
+    pkg = to_job({
+        "attrPath": ["packages.x86_64-linux", "foo.bar"],
+        "drvPath": "/nix/store/x-foo.drv",
+    })
+    assert pkg.path == 'packages.x86_64-linux."foo.bar"'
+    assert pkg.system == "x86_64-linux"
+    assert pkg.installable == '.#packages.x86_64-linux."foo.bar"'
+
+
+def test_to_job_splits_only_the_rooted_key() -> None:
+    job = to_job({"attrPath": ["legacyPackages.aarch64-linux", "scope", "pkg"]})
+    assert job.path == "legacyPackages.aarch64-linux.scope.pkg"
+    assert job.system == "aarch64-linux"

@@ -124,6 +124,13 @@ addressed by host as `<set>.<host>` and built through their
 `config.system.build.toplevel`. `formatter` is the derivation itself per system,
 addressed as `formatter.<system>`.
 
+An attribute name holding a dot is quoted the way Nix quotes it, as in
+`nixosConfigurations."web.example.com"`. Patterns use the same form, and so do
+check names and installables. A quoted segment can still hold glob characters,
+as in `nixosConfigurations."web.*"`. TOML's single quoted strings keep the
+double quotes intact, as in
+`exclude = ['nixosConfigurations."web.example.com"']`.
+
 An exclude drops the attribute it matches together with everything below it,
 which means `legacyPackages.*.rocqPackages` and
 `legacyPackages.*.rocqPackages.**` both drop the whole scope. An exclude whose

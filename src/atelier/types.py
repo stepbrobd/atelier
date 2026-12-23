@@ -165,7 +165,8 @@ class Job:
     """
     One attribute surfaced by nix-eval-jobs.
 
-    `path` is the full flake attribute, e.g. ``legacyPackages.x86_64-linux.caddy``.
+    `path` is the full flake attribute, e.g. ``legacyPackages.x86_64-linux.caddy``,
+    with a name holding a dot quoted, e.g. ``nixosConfigurations."web.example.com"``.
     `installable` is the buildable flake reference, empty when evaluation failed.
     `error` carries the eval error text, ``None`` on success.
     `cached` is true when every output is already in a queried binary cache, so a

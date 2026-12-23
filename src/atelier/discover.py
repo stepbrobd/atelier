@@ -14,6 +14,7 @@ from atelier.rules import (
     matches_below,
     prunable_excludes,
     resolve,
+    split_path,
 )
 from atelier.types import (
     CONFIG_SETS,
@@ -77,7 +78,7 @@ def _effective_systems(rules: Rules, enabled: Sequence[str]) -> list[str]:
 
 def _output_sets(rules: Rules) -> tuple[list[str], list[str], list[str]]:
     """Split the include globs' leading segments into per system, config, and leaf sets."""
-    leading = sorted({pattern.split(".")[0] for pattern in rules.include})
+    leading = sorted({split_path(pattern)[0] for pattern in rules.include})
     per_system = [s for s in leading if s in PER_SYSTEM_SETS]
     configs = [s for s in leading if s in CONFIG_SETS]
     leaves = [s for s in leading if s in LEAF_SETS]

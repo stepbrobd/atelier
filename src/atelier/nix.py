@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from importlib import resources
 from typing import Any
 
+from atelier.rules import join_path
 from atelier.types import (
     CONFIG_SETS,
     LEAF_SETS,
@@ -205,22 +206,26 @@ def to_job(obj: dict[str, Any], flake: str = ".") -> Job:
 
     The rooted key carries the set and system needed to reconstruct the full
     attribute path. `flake` is the checkout-relative reference used by emitted
-    build installables.
+    build installables. A name holding a dot is quoted in the path, the form
+    Nix reads back as one attribute.
     """
-    path = ".".join(obj.get("attrPath") or [])
+    attr = [str(name) for name in obj.get("attrPath") or []]
+    # the select roots a per system set under one "<set>.<system>" key. every
+    # other element is a single attribute name, which may itself hold a dot
+    segments = [*attr[0].split("."), *attr[1:]] if attr else []
+    path = join_path(segments)
     drv = obj.get("drvPath")
     error = obj.get("error")
     # "cached" (set by --check-cache-status) means every output is in a queried
     # binary cache. "local" (this runner's store only) and "notBuilt" are not
     # cross-runner safe, so only an outright "cached" is treated as cached.
     cached = obj.get("cacheStatus") == "cached"
-    set_name = path.split(".")[0] if path else ""
+    set_name = segments[0] if segments else ""
 
     if set_name in CONFIG_SETS:
         system = obj.get("system") or ""
         installable = f"{flake}#{path}.config.system.build.toplevel" if drv else ""
     else:
-        segments = path.split(".")
         system = segments[1] if len(segments) > 1 else (obj.get("system") or "")
         installable = f"{flake}#{path}" if drv else ""
 
