@@ -112,6 +112,9 @@ jobs:
         uses: $/.github/actions/atelier
         with:
           system: ${{ matrix.system }}
+          # resolved from the rule file's settings by discovery, the action
+          # validates it again against this runner's os
+          reclaim: ${{ matrix.reclaim }}
           install-command: ${{ inputs.install-command }}
           extra-conf: ${{ inputs.extra-conf }}
           rules: ${{ inputs.rules }}

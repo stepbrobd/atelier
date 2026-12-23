@@ -6,8 +6,8 @@ inputs:
     description: Nix system to build for
     required: true
   reclaim:
-    description: Reclaim runner disk space for large builds
-    default: "true"
+    description: Disk space to free before installing Nix, one of off, holster, carve, cleave or rampage on Linux and off or purge on macOS
+    required: true
   install-command:
     description: Shell command that installs Nix; empty uses the built-in installer
     default: ""
@@ -30,6 +30,34 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Validate Inputs
+      # first, so a bad value fails before any hook, cleanup or install runs.
+      # nothing-but-nix reads an unknown protocol as cleave and interpolates it
+      # into its own script, so only a listed level may ever reach it. a custom
+      # runner label is opaque, so the os and architecture check is what ties
+      # the runner a cell landed on to the system it builds for
+      shell: bash
+      env:
+        SYSTEM: ${{ inputs.system }}
+        RECLAIM: ${{ inputs.reclaim }}
+      run: |
+        set -euo pipefail
+        case "${SYSTEM}:${RUNNER_OS}:${RUNNER_ARCH}" in
+          x86_64-linux:Linux:X64 | aarch64-linux:Linux:ARM64 | aarch64-darwin:macOS:ARM64) ;;
+          *)
+            printf '::error::System %q cannot build on a %s %s runner\n' "${SYSTEM}" "${RUNNER_OS}" "${RUNNER_ARCH}"
+            exit 1
+            ;;
+        esac
+        case "${RUNNER_OS}:${RECLAIM}" in
+          Linux:off | Linux:holster | Linux:carve | Linux:cleave | Linux:rampage) ;;
+          macOS:off | macOS:purge) ;;
+          *)
+            printf '::error::Reclaim level %q is not supported on %s, use off, holster, carve, cleave or rampage on Linux and off or purge on macOS\n' "${RECLAIM}" "${RUNNER_OS}"
+            exit 1
+            ;;
+        esac
+
     - name: Export Atelier Root
       # publish the action checkout's repo root so later workflow steps can
       # invoke files shipped with atelier (the runner downloads the whole
@@ -72,14 +100,16 @@ runs:
         fi
 
     - name: Reclaim Disk Space (Linux)
-      if: ${{ inputs.reclaim == 'true' && runner.os == 'Linux' }}
+      # off skips nothing-but-nix entirely, every other linux level is one of
+      # its hatchet protocols, already validated above
+      if: ${{ inputs.reclaim != 'off' && runner.os == 'Linux' }}
       uses: wimpysworld/nothing-but-nix@v12
       with:
-        hatchet-protocol: rampage
+        hatchet-protocol: ${{ inputs.reclaim }}
         witness-carnage: true
 
     - name: Reclaim Disk Space (Darwin)
-      if: ${{ inputs.reclaim == 'true' && runner.os == 'macOS' }}
+      if: ${{ inputs.reclaim == 'purge' && runner.os == 'macOS' }}
       shell: bash
       run: |
         echo "::group::Disk space (before)"
@@ -234,7 +264,7 @@ runs:
         sudo install -m 0644 /dev/null /nix/var/atelier/spool
 
     - name: Report Disk Space (Darwin)
-      if: ${{ inputs.reclaim == 'true' && runner.os == 'macOS' }}
+      if: ${{ inputs.reclaim == 'purge' && runner.os == 'macOS' }}
       uses: srz-zumix/post-run-action@v3.0.2
       with:
         shell: bash -e {0}
