@@ -188,8 +188,11 @@ jobs:
           set -euo pipefail
           bash -c "${PRE_PUSH}"
 
+      # runs after any build that finished, whatever pre-push did. the streamer
+      # pushed during the build already and stops only once this drain signals
+      # it. bounded and soft, so a stalled cache never fails the cell
       - name: Push To Cache
-        if: ${{ (success() || (!cancelled() && steps.build.outcome == 'failure')) && inputs.push && inputs.push-command == '' && matrix.installable != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != '') }}
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && inputs.push && inputs.push-command == '' && matrix.installable != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != '') }}
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
@@ -201,6 +204,8 @@ jobs:
           CACHIX_SIGNING_KEY: ${{ secrets.CACHIX_SIGNING_KEY }}
           NIKS3_SERVER: ${{ vars.NIKS3_SERVER }}
           NIKS3_TOKEN: ${{ secrets.NIKS3_TOKEN }}
+        timeout-minutes: 60
+        continue-on-error: true
         run: |
           set -euo pipefail
           # a failed setup leaves no atelier checkout, skip rather than error
