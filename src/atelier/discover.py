@@ -9,7 +9,9 @@ from atelier.rules import (
     excluded,
     include_max_depth,
     included,
+    included_below,
     matches,
+    matches_below,
     prunable_excludes,
     resolve,
 )
@@ -92,7 +94,13 @@ def _output_sets(rules: Rules) -> tuple[list[str], list[str], list[str]]:
 def _selected(
     jobs: Sequence[Job], rules: Rules, effective: Sequence[str], only: str | None
 ) -> list[Job]:
-    """Keep jobs on an effective system, included, not excluded, and unique."""
+    """Keep jobs on an effective system, included, not excluded, and unique.
+
+    An error at an attribute set, such as a whole ``packages.<system>`` that
+    fails to evaluate, hides every attribute below it. It is kept when an
+    include could match below it, so the failure surfaces instead of the set
+    vanishing from the run.
+    """
     allowed = set(effective)
     seen: set[tuple[str, str]] = set()
     out: list[Job] = []
@@ -101,9 +109,14 @@ def _selected(
         # still surfaces as a failure or skip rather than vanishing
         if job.system and job.system not in allowed:
             continue
-        if excluded(job.path, rules) or not included(job.path, rules):
+        hides = job.error is not None
+        if excluded(job.path, rules) or not (
+            included(job.path, rules) or (hides and included_below(job.path, rules))
+        ):
             continue
-        if only is not None and not matches(only, job.path):
+        if only is not None and not (
+            matches(only, job.path) or (hides and matches_below(only, job.path))
+        ):
             continue
         key = (job.system, job.path)
         if key in seen:

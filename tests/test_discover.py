@@ -628,3 +628,39 @@ def test_chunked_matrix_carries_runner_and_reclaim(
             "log": f"log-packages.x86_64-linux.p{MATRIX_CHUNK:03}",
         }
     ]
+
+
+def test_error_at_a_set_root_surfaces_as_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # nix-eval-jobs reports a set that fails to evaluate at the set's own path,
+    # which no include matches. dropping it would turn a broken flake green
+    objects = [
+        {"attrPath": ["packages.x86_64-linux"], "error": "error: perSystem broke"},
+        {"attrPath": ["checks.aarch64-linux"], "error": "error: checks broke"},
+        {"attrPath": ["devShells.x86_64-linux"], "error": "error: not included"},
+    ]
+    cells, _skipped = _discover(monkeypatch, objects, _rules())
+    assert sorted((c["label"], c["error"]) for c in cells) == [
+        ("checks.aarch64-linux", "error: checks broke"),
+        ("packages.x86_64-linux", "error: perSystem broke"),
+    ]
+
+
+def test_error_at_a_set_root_respects_excludes_and_attr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = [
+        {"attrPath": ["packages.x86_64-linux"], "error": "error: perSystem broke"},
+        {"attrPath": ["checks.aarch64-linux"], "error": "error: checks broke"},
+    ]
+    monkeypatch.setattr(nix, "evaluate", lambda *_args, **_kwargs: objects)
+    # an exclude covering the whole subtree drops the error with it
+    rules = _rules(exclude=("packages.*.**",))
+    chunks, _skipped = discover(rules, [], None, 2)
+    labels = [c["label"] for chunk in chunks for c in json.loads(chunk.cells)["include"]]
+    assert labels == ["checks.aarch64-linux"]
+    # an --attr glob that could select below the failed set keeps it
+    chunks, _skipped = discover(_rules(), [], "packages.*.hello", 2)
+    labels = [c["label"] for chunk in chunks for c in json.loads(chunk.cells)["include"]]
+    assert labels == ["packages.x86_64-linux"]

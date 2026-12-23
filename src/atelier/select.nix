@@ -18,16 +18,17 @@ let
   denylist = [ "@DENYLIST@" ];
   dropped = excl: builtins.filter (n: excl.${n} == true) (builtins.attrNames excl);
   # remove excludes before probing values so excluded thunks are never forced
+  # mapAttrs keeps every name without forcing any value, so a child failing in
+  # a way tryEval cannot catch (a missing attribute, a type error, an abort)
+  # fails only its own attribute, which nix-eval-jobs reports on its own
   # failed probes stay as leaves for nix-eval-jobs to report
+  # null marks a value that is neither built nor recursed into, nix-eval-jobs
+  # ignores it
   # attrsets recurse only within the include depth budget
   sanitize = remaining: excl: set:
-    let
-      cleaned = builtins.removeAttrs set (denylist ++ dropped excl);
-    in
-    builtins.listToAttrs (builtins.concatMap
-      (name:
+    builtins.mapAttrs
+      (name: raw:
         let
-          raw = cleaned.${name};
           probe = builtins.tryEval (
             if builtins.isFunction raw then "fn"
             else if (raw.type or null) == "derivation" then "drv"
@@ -37,13 +38,12 @@ let
           );
           kind = if probe.success then probe.value else "throws";
         in
-        if kind == "drv" || kind == "throws"
-        then [{ inherit name; value = raw; }]
+        if kind == "drv" || kind == "throws" then raw
         else if kind == "attrs" && remaining > 0
-        then [{ inherit name; value = sanitize (remaining - 1) (excl.${name} or { }) raw; }]
-        else [ ]
+        then sanitize (remaining - 1) (excl.${name} or { }) raw
+        else null
       )
-      (builtins.attrNames cleaned));
+      (builtins.removeAttrs set (denylist ++ dropped excl));
   ps = builtins.foldl'
     (acc: set:
       builtins.foldl'

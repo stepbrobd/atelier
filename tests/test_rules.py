@@ -11,6 +11,7 @@ from atelier.rules import (
     included,
     load,
     matches,
+    matches_below,
     prunable_excludes,
     resolve,
 )
@@ -482,3 +483,23 @@ def test_authorized_runners_pairs_each_label_with_its_system() -> None:
 def test_authorized_runners_rejects_malformed_values(text: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         authorized_runners(text)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "below"),
+    [
+        ("packages.*.*", "packages.x86_64-linux", True),
+        ("packages.*.*", "packages", True),
+        ("packages.*.*", "packages.x86_64-linux.hello", False),
+        ("legacyPackages.*.scope.*", "legacyPackages.x86_64-linux.scope", True),
+        ("legacyPackages.*.scope.*", "legacyPackages.x86_64-linux.other", False),
+        ("legacyPackages.*.**", "legacyPackages.x86_64-linux.a.b", True),
+        ("checks.*.*", "packages.x86_64-linux", False),
+        ("nixosConfigurations.*", "nixosConfigurations", True),
+        ("formatter.*", "formatter.x86_64-linux", False),
+    ],
+)
+def test_matches_below_finds_hidden_descendants(
+    pattern: str, path: str, below: bool
+) -> None:
+    assert matches_below(pattern, path) is below

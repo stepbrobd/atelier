@@ -372,3 +372,60 @@ def test_select_template_resource_parses() -> None:
         subprocess.run(
             ["nix-instantiate", "--parse", str(path)], capture_output=True, check=True
         )
+
+
+def _eval_select(select: str, flake: str, query: str) -> object:
+    """Apply `select` to an inline flake, bind the result to `s`, evaluate `query`."""
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("nix") is None:
+        pytest.skip("nix not on PATH")
+    proc = subprocess.run(
+        ["nix", "eval", "--json", "--expr", f"let s = ({select}) ({flake}); in {query}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_select_isolates_a_failing_child_from_its_siblings() -> None:
+    # a missing attribute escapes tryEval, so classifying children eagerly let
+    # one bad member fail its whole set. every name must survive unforced, the
+    # bad child failing alone once nix-eval-jobs forces it
+    select = _build_select(["x86_64-linux"], ["packages", "legacyPackages"], [])
+    flake = """
+      {
+        outputs.packages.x86_64-linux = {
+          good = { type = "derivation"; name = "good"; };
+          typo = { }.missing;
+          text = "not a derivation";
+        };
+        outputs.legacyPackages.x86_64-linux.scope = {
+          fine = { type = "derivation"; name = "fine"; };
+          bad = { }.missing;
+        };
+      }
+    """
+    query = """
+      let p = s."packages.x86_64-linux"; l = s."legacyPackages.x86_64-linux"; in
+      {
+        names = builtins.attrNames p;
+        good = p.good.name;
+        text = p.text;
+        scope = builtins.attrNames l.scope;
+        fine = l.scope.fine.name;
+      }
+    """
+    assert _eval_select(select, flake, query) == {
+        "names": ["good", "text", "typo"],
+        "good": "good",
+        # neither built nor recursed into, nix-eval-jobs ignores a null
+        "text": None,
+        "scope": ["bad", "fine"],
+        "fine": "fine",
+    }

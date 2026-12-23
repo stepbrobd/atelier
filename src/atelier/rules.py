@@ -156,6 +156,31 @@ def matches(pattern: str, path: str) -> bool:
     return _match_segments(pattern.split("."), path.split("."))
 
 
+def _match_below(pat: list[str], seg: list[str]) -> bool:
+    """Match glob segments against path segments plus at least one more segment.
+
+    Once the path runs out, any remaining glob segment can match some further
+    segment, so the answer is whether glob segments remain.
+    """
+    if not seg:
+        return bool(pat)
+    if not pat:
+        return False
+    head, *rest = pat
+    if head == "**":
+        return _match_below(rest, seg) or _match_below(pat, seg[1:])
+    return fnmatch.fnmatchcase(seg[0], head) and _match_below(rest, seg[1:])
+
+
+def matches_below(pattern: str, path: str) -> bool:
+    """True when the glob can match some attribute path strictly below `path`.
+
+    An evaluation error at an attribute set hides every attribute under it, and
+    such an error matters to any include that could select one of them.
+    """
+    return _match_below(pattern.split("."), path.split("."))
+
+
 def include_max_depth(rules: Rules) -> int:
     """Deepest attribute path the include globs can match, for the eval recursion.
 
@@ -174,6 +199,11 @@ def include_max_depth(rules: Rules) -> int:
 def included(path: str, rules: Rules) -> bool:
     """True when `path` matches any include glob."""
     return any(matches(pattern, path) for pattern in rules.include)
+
+
+def included_below(path: str, rules: Rules) -> bool:
+    """True when any include glob can match an attribute strictly below `path`."""
+    return any(matches_below(pattern, path) for pattern in rules.include)
 
 
 def excluded(path: str, rules: Rules) -> bool:
