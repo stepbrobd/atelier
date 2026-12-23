@@ -145,8 +145,65 @@ def test_load_root_normalizes_relative_path(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("value", ["7", '["nixos"]'])
 def test_load_rejects_nonstring_root(tmp_path: Path, value: str) -> None:
-    with pytest.raises(TypeError, match="must be a string"):
+    with pytest.raises(ConfigError, match="must be a string"):
         load(_write(tmp_path, f"root = {value}\n"))
+
+
+@pytest.mark.parametrize(
+    "key", ["systems", "include", "exclude", "substituters", "trusted-public-keys"]
+)
+@pytest.mark.parametrize("value", ['"x86_64-linux"', "[1]", "{ a = 1 }"])
+def test_load_rejects_a_list_key_that_is_not_a_list_of_strings(
+    tmp_path: Path, key: str, value: str
+) -> None:
+    # a bare string used to iterate as its characters, one system per letter
+    with pytest.raises(ConfigError, match=f"key {key} must be a list of strings"):
+        load(_write(tmp_path, f"{key} = {value}\n"))
+
+
+def test_load_rejects_invalid_toml(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="is not valid TOML"):
+        load(_write(tmp_path, "include = [\n"))
+
+
+def test_load_keeps_a_repeated_system_once(tmp_path: Path) -> None:
+    # a repeated system rendered its exclude tree twice into the select
+    body = 'systems = ["aarch64-linux", "x86_64-linux", "aarch64-linux"]\n'
+    assert load(_write(tmp_path, body)).systems == ("aarch64-linux", "x86_64-linux")
+
+
+@pytest.mark.parametrize("key", ["substituters", "trusted-public-keys"])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "",
+        "https://a.example https://b.example",
+        "https://a.example\\nsandbox = false",
+        'https://a.example\\"; touch pwned; :\\"',
+        "https://a.example/$(id)",
+        "https://a.example/`id`",
+        "https://a.example#frag",
+        "https://a.example\\\\",
+    ],
+)
+def test_load_rejects_a_cache_entry_unsafe_for_nix_conf(
+    tmp_path: Path, key: str, entry: str
+) -> None:
+    # the action writes these into nix.conf through a double quoted script, and
+    # an entry must not split, comment out, or break out of its line
+    with pytest.raises(ConfigError, match=f"Rule file {key} entry"):
+        load(_write(tmp_path, f'{key} = ["{entry}"]\n'))
+
+
+def test_load_accepts_ordinary_cache_entries(tmp_path: Path) -> None:
+    body = (
+        'substituters = ["s3://bucket?region=eu-west-1&profile=ci",'
+        ' "https://cache.example.org/sub"]\n'
+        'trusted-public-keys = ["cache.example.org-1:AbC+/0=="]\n'
+    )
+    rules = load(_write(tmp_path, body))
+    assert "s3://bucket?region=eu-west-1&profile=ci" in rules.substituters
+    assert rules.trusted_public_keys == frozenset({"cache.example.org-1:AbC+/0=="})
 
 
 @pytest.mark.parametrize(

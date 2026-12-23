@@ -23,21 +23,59 @@ from atelier.types import (
 
 _GLOB_CHARS = frozenset("*?[]")
 _SETTING_FIELDS = frozenset({"runner", "reclaim"})
+# characters a cache entry must not hold. the composite action writes these
+# entries into nix.conf, where whitespace separates values and # starts a
+# comment, through an installer that pastes them into a double quoted script
+_CACHE_UNSAFE = frozenset('"\\`$#')
 
 
 def _normalize_root(root: object) -> str:
     """Normalize a validated repository-relative flake directory."""
     if not isinstance(root, str):
-        raise TypeError("root must be a string")
+        raise ConfigError("Rule file key root must be a string")
     if not root:
-        raise ValueError("root must not be empty")
+        raise ConfigError("Rule file key root must not be empty")
     if posixpath.isabs(root):
-        raise ValueError("root must be relative to the repository")
+        raise ConfigError("Rule file key root must be relative to the repository")
 
     normalized = posixpath.normpath(root)
     if normalized == ".." or normalized.startswith("../"):
-        raise ValueError("root must stay within the repository")
+        raise ConfigError("Rule file key root must stay within the repository")
     return normalized
+
+
+def _strings(data: dict[str, Any], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """A list of strings under `key`, or `default` when the key is absent."""
+    if key not in data:
+        return default
+    value: object = data[key]
+    message = f"Rule file key {key} must be a list of strings"
+    # a bare string would otherwise iterate as its characters
+    if not isinstance(value, list):
+        raise ConfigError(message)
+    strings: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ConfigError(message)
+        strings.append(item)
+    return tuple(strings)
+
+
+def _caches(data: dict[str, Any], key: str) -> frozenset[str]:
+    """Cache URLs or public keys under `key`, each safe to write into nix.conf."""
+    entries = _strings(data, key, ())
+    for entry in entries:
+        if not entry or not entry.isprintable() or any(c.isspace() for c in entry):
+            raise ConfigError(
+                f"Rule file {key} entry {entry!r} must be non-empty and hold no "
+                "whitespace or control characters"
+            )
+        if not _CACHE_UNSAFE.isdisjoint(entry):
+            raise ConfigError(
+                f"Rule file {key} entry {entry!r} must not contain any of "
+                + " ".join(sorted(_CACHE_UNSAFE))
+            )
+    return frozenset(entries)
 
 
 def _label(value: object, where: str) -> str:
@@ -94,14 +132,15 @@ def _build(data: dict[str, Any]) -> Rules:
 
     The official cache is always folded into ``substituters`` (a set, so a user
     who also lists it does not duplicate it), so cache-status checks work even
-    when the rule file names no cache of its own.
+    when the rule file names no cache of its own. A system listed twice is
+    kept once. Raises ``ConfigError`` on a key of the wrong type or value.
     """
     return Rules(
-        systems=tuple(data.get("systems", DEFAULT_SYSTEMS)),
-        include=tuple(data.get("include", DEFAULT_INCLUDE)),
-        exclude=tuple(data.get("exclude", ())),
-        substituters=frozenset(data.get("substituters", ())) | {NIXOS_CACHE},
-        trusted_public_keys=frozenset(data.get("trusted-public-keys", ())),
+        systems=tuple(dict.fromkeys(_strings(data, "systems", DEFAULT_SYSTEMS))),
+        include=_strings(data, "include", DEFAULT_INCLUDE),
+        exclude=_strings(data, "exclude", ()),
+        substituters=_caches(data, "substituters") | {NIXOS_CACHE},
+        trusted_public_keys=_caches(data, "trusted-public-keys"),
         root=_normalize_root(data.get("root", ".")),
         settings=_settings(data.get("settings", {})),
     )
@@ -109,7 +148,11 @@ def _build(data: dict[str, Any]) -> Rules:
 
 def load(path: Path) -> Rules:
     """Read a rule file, falling back to defaults for any omitted key."""
-    return _build(tomllib.loads(path.read_text()))
+    try:
+        data = tomllib.loads(path.read_text())
+    except tomllib.TOMLDecodeError as err:
+        raise ConfigError(f"Rule file {path} is not valid TOML: {err}") from None
+    return _build(data)
 
 
 def defaults() -> Rules:

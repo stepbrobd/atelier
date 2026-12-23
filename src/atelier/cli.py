@@ -116,8 +116,10 @@ def discover(
     The rule file is optional: when it is absent the flake is evaluated with the
     built-in defaults, so a repository need not ship an `atelier.toml`.
 
-    An invalid setting or runner authorization prints one error annotation per
-    problem and exits 1 without emitting outputs.
+    An invalid rule file or runner authorization prints an error annotation
+    for the first problem found. Settings that fail for the attributes to build
+    print one annotation per problem. Either way the command exits 1 without
+    emitting outputs.
     """
     try:
         if rules_path.exists():

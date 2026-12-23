@@ -155,6 +155,28 @@ def test_discover_annotates_invalid_settings_and_emits_nothing(
     assert not output.exists()
 
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('root = "/abs"\n', "::error::Rule file key root must be relative"),
+        ("root = 7\n", "::error::Rule file key root must be a string"),
+        ('systems = "x86_64-linux"\n', "::error::Rule file key systems must be a list"),
+        ("include = [\n", "::error::Rule file atelier.toml is not valid TOML"),
+    ],
+)
+def test_discover_annotates_an_invalid_rule_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, message: str
+) -> None:
+    # these used to escape as tracebacks instead of annotations
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "atelier.toml").write_text(body)
+    with mock.patch("atelier.cli._discover.discover") as disc:
+        result = CliRunner().invoke(cli, ["discover"], catch_exceptions=False)
+    assert result.exit_code == 1
+    assert result.stderr.startswith(message)
+    disc.assert_not_called()
+
+
 def test_discover_annotates_unauthorized_runner_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
