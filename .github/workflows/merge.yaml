@@ -25,12 +25,14 @@ jobs:
           set -euo pipefail
 
           {
-            gh pr list --author "app/github-actions" --state open --json number --jq '.[].number'
-            gh pr list --author "app/dependabot" --state open --json number --jq '.[].number'
-          } | sort -u | while read -r pr; do
+            gh pr list --author "app/github-actions" --state open --json number,headRefOid --jq '.[] | "\(.number) \(.headRefOid)"'
+            gh pr list --author "app/dependabot" --state open --json number,headRefOid --jq '.[] | "\(.number) \(.headRefOid)"'
+          } | sort -u | while read -r pr head; do
             if gh pr checks "$pr" 2>/dev/null; then
               echo "All checks passed for PR #${pr}, merging."
-              gh pr merge "$pr" --rebase --delete-branch || true
+              # a commit pushed after the listing may not be the one the checks
+              # passed on, and the merge refuses any head but the listed one
+              gh pr merge "$pr" --rebase --delete-branch --match-head-commit "$head" || true
             else
               echo "PR #${pr} has pending or failed checks, skipping."
             fi
