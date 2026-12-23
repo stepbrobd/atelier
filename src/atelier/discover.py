@@ -63,7 +63,7 @@ def _flake_ref(flake: str, root: str) -> str:
             name == "dir"
             for name, _value in parse_qsl(parsed.query, keep_blank_values=True)
         ):
-            raise ValueError("flake reference already contains a dir parameter")
+            raise ValueError("Flake reference already contains a dir parameter")
         sep = "&" if "?" in flake else "?"
         return f"{flake}{sep}dir={quote(root, safe='/')}"
     return f"{flake.rstrip('/')}/{root}"
@@ -310,7 +310,7 @@ def discover(
     selected = _selected(jobs, rules, effective, only)
 
     failed = [job for job in selected if job.error is not None]
-    # a cached attr evaluated fine; split it off the buildable ones so its outputs
+    # a cached attr evaluated fine. split it off the buildable ones so its outputs
     # are not rebuilt and re-pushed when a runner could only substitute them
     buildable = [job for job in selected if job.error is None and not job.cached]
     cached = [job for job in selected if job.error is None and job.cached]

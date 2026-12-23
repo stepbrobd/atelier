@@ -2,14 +2,15 @@
 # glob patterns match the full flake attribute path
 # per system sets match <output>.<system>.<rest>
 # nixos and darwin configs match <output>.<host>
-# matching is dot segmented with equal segment count and fnmatch per segment
-# a bare * is exactly one segment so a nested scope needs its own segment
+# matching is dot segmented with fnmatch per segment
+# a bare * is exactly one segment, a nested scope needs its own segment
+# a ** segment spans any number of segments, zero included
 
 # build the flake's own package and dev shell on every target
 systems = ["x86_64-linux", "aarch64-linux", "aarch64-darwin"]
 include = ["packages.*.*", "devShells.*.default"]
 
-# caches checked before building 
+# caches checked before building
 # an attribute already in any of them is skipped rather than built and pushed
 # note that the official nixos cache is always checked on top
 # both lists are also injected into nix.conf at install time

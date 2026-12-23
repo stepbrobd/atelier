@@ -88,7 +88,7 @@ let
             "${set}.${sys}" =
               let v = o.${set}.${sys}; in
               if (v.type or null) == "derivation" then v
-              else throw "flake output ${set}.${sys} is not a derivation";
+              else throw "Flake output ${set}.${sys} is not a derivation";
           }
           else a
         )

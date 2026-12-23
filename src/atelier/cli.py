@@ -12,11 +12,11 @@ from atelier.types import ConfigError
 _PROG = "atelier"
 _CTX = {"help_option_names": ["-h", "--help"]}
 
-# nix-eval-jobs caps each worker at 4 GiB by default (--max-memory-size), so the
-# aggregate eval memory is workers x 4 GiB. Size the default off RAM, not the CPU
-# count, since the core count says nothing about that OOM ceiling.
+# nix-eval-jobs caps each worker at 4 GiB by default (--max-memory-size), which
+# makes the aggregate eval memory workers x 4 GiB. size the default off RAM, not
+# the CPU count, since the core count says nothing about that OOM ceiling
 _WORKER_GIB = 4
-# used only when the host's RAM is unreadable; matches the workflow's safe default
+# used only when the host's RAM is unreadable, matching the workflow's default
 _FALLBACK_WORKERS = 2
 
 
@@ -55,7 +55,7 @@ def cli() -> None:
     default="atelier.toml",
     envvar="ATELIER_RULES",
     show_default=True,
-    help="Rule file path; if absent, built-in defaults are used.",
+    help="Rule file path, built-in defaults apply when it is absent.",
 )
 @click.option(
     "--flake",
@@ -68,7 +68,7 @@ def cli() -> None:
     "--systems",
     default="",
     envvar="ATELIER_SYSTEMS",
-    help="Comma separated systems to keep (empty means all in the rule file).",
+    help="Comma-separated systems to keep (empty means all in the rule file).",
 )
 @click.option(
     "--attr",

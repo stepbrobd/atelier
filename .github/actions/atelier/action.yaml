@@ -9,10 +9,10 @@ inputs:
     description: Disk space to free before installing Nix, one of off, holster, carve, cleave or rampage on Linux and off or purge on macOS
     required: true
   install-command:
-    description: Shell command that installs Nix; empty uses the built-in installer
+    description: Shell command that installs Nix, empty uses the built-in installer
     default: ""
   pre-install:
-    description: Shell command run as the first step, before Nix is installed; fires whichever installer is used
+    description: Shell command run before disk reclaim and before Nix is installed, whichever installer is used
     default: ""
   post-install:
     description: Shell command run as the last step, after Nix is installed and configured
@@ -221,7 +221,7 @@ runs:
         # authenticate github api calls so flake fetches (github: refs, the
         # nixpkgs registry, the niks3 install) get the 5000/hr token limit
         # instead of the 60/hr unauthenticated one shared across runner ips,
-        # which 403s intermittently; the installer's own github-token does not
+        # which 403s intermittently. the installer's own github-token does not
         # configure this for later nix invocations
         extra-conf: |
           access-tokens = github.com=${{ github.token }}
@@ -243,7 +243,7 @@ runs:
       shell: bash
       env:
         # access-tokens injected here, not via the shared step output, so the
-        # token never lands in a step output; see the built-in install step
+        # token never lands in a step output, as in the built-in install step
         GH_TOKEN: ${{ github.token }}
         NIX_CONF: ${{ steps.conf.outputs.conf }}
       run: |
@@ -300,8 +300,8 @@ runs:
           echo "::endgroup::"
 
     - name: Post Install Hook
-      # last step, so nix is installed and configured (any installer) and ready
-      # to use; env-passed like the pre-install hook for the same reason
+      # last step, where nix is installed and configured (any installer) and
+      # ready to use. env-passed like the pre-install hook for the same reason
       if: ${{ inputs.post-install != '' }}
       shell: bash
       env:

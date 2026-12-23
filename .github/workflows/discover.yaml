@@ -22,15 +22,15 @@ on:
         type: string
         default: atelier.toml
       x86_64-linux:
-        description: Build on x86_64-linux
+        description: Build x86_64-linux when the rule file's systems list it
         type: boolean
         default: true
       aarch64-linux:
-        description: Build on aarch64-linux
+        description: Build aarch64-linux when the rule file's systems list it
         type: boolean
         default: true
       aarch64-darwin:
-        description: Build on aarch64-darwin
+        description: Build aarch64-darwin when the rule file's systems list it
         type: boolean
         default: true
       attr:
@@ -42,14 +42,14 @@ on:
         type: boolean
         default: true
       tool:
-        description: Atelier tool flake ref a caller runs, the published flake
+        description: Flake reference of the atelier tool to run, empty runs the one from this workflow's commit
         type: string
       workers:
-        description: Eval workers; each may use ~4 GiB, keep workers x 4 GiB under runner RAM
+        description: Eval workers (each may use ~4 GiB, keep workers x 4 GiB under runner RAM)
         type: number
         default: 2
       install-command:
-        description: Shell command that installs Nix; empty uses the built-in installer
+        description: Shell command that installs Nix, empty uses the built-in installer
         type: string
         default: ""
       extra-conf:
@@ -73,7 +73,7 @@ on:
         type: string
         default: ""
       push-command:
-        description: Shell command that pushes build results on every build cell; empty uses the built-in push
+        description: Shell command that pushes build results on every build cell, empty uses the built-in push
         type: string
         default: ""
     secrets:
@@ -133,7 +133,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           # nix-eval-jobs uses up to ~4 GiB per worker, so the aggregate
-          # (workers x 4 GiB) must fit the runner; a low count keeps heavy
+          # (workers x 4 GiB) must fit the runner. a low count keeps heavy
           # config toplevel evals from OOM-killing the whole runner
           WORKERS: ${{ inputs.workers }}
           # custom runner labels each system may use, from a repository or
@@ -160,14 +160,14 @@ jobs:
               printf 'github:%s/%s\n' "$WORKFLOW_REPOSITORY" "$WORKFLOW_SHA"
             fi
           }
- 
+
           systems=""
           [ "${ON_X8664_LINUX:-true}" != "false" ] && systems="${systems:+$systems,}x86_64-linux"
           [ "${ON_AARCH64_LINUX:-true}" != "false" ] && systems="${systems:+$systems,}aarch64-linux"
           [ "${ON_AARCH64_DARWIN:-true}" != "false" ] && systems="${systems:+$systems,}aarch64-darwin"
 
-          # callers leave the toggles at their defaults (all true) so systems
-          # holds all three; an empty systems here means a caller disabled every
+          # callers leave the toggles at their defaults (all true), and systems
+          # holds all three. an empty systems here means a caller disabled every
           # toggle, so build nothing rather than letting the tool read empty as all
           if [ -z "$systems" ]; then
             echo "::notice::All systems disabled, nothing to build"
@@ -187,8 +187,8 @@ jobs:
   Build:
     needs: Discover
     if: ${{ needs.Discover.outputs.chunks != '' && needs.Discover.outputs.chunks != '[]' }}
-    # carry id-token down to build.yaml for the niks3 oidc push; a callee cannot
-    # raise it, so the top-level contents:read would otherwise strip it here
+    # carry id-token down to build.yaml for the niks3 oidc push. a callee cannot
+    # raise it, and the top-level contents:read would otherwise strip it here
     permissions:
       contents: read
       id-token: write

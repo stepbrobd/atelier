@@ -30,7 +30,7 @@ on:
         default: atelier.toml
         type: string
       install-command:
-        description: Shell command that installs Nix; empty uses the built-in installer
+        description: Shell command that installs Nix, empty uses the built-in installer
         required: false
         default: ""
         type: string
@@ -60,7 +60,7 @@ on:
         default: ""
         type: string
       push-command:
-        description: Shell command that pushes build results; empty uses the built-in cache push
+        description: Shell command that pushes build results, empty uses the built-in cache push
         required: false
         default: ""
         type: string
@@ -84,8 +84,8 @@ jobs:
       matrix: ${{ fromJSON(inputs.cells) }}
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
-    # id-token lets the niks3 push mint a github oidc token; harmless for the
-    # other backends. it only takes effect if the caller granted it too
+    # id-token lets the niks3 push mint a github oidc token, harmless for the
+    # other backends. github rejects a caller that withholds it
     permissions:
       contents: read
       id-token: write
@@ -218,8 +218,8 @@ jobs:
       # custom push replaces the built-in one (like install-command replaces the
       # installer): when set, the native Push To Cache above is skipped. the
       # attribute is in INSTALLABLE (job env) so the command can resolve its own
-      # out-paths, e.g. nix build "$INSTALLABLE^*" --no-link --print-out-paths;
-      # the cache vars/secrets are exported too so a custom push can reuse them
+      # out-paths, e.g. nix build "$INSTALLABLE^*" --no-link --print-out-paths.
+      # the cache vars/secrets are exported too, for a custom push to reuse
       - name: Push To Cache (Custom)
         if: ${{ inputs.push && inputs.push-command != '' && matrix.installable != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) }}
         shell: bash

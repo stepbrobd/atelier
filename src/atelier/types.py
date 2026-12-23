@@ -97,7 +97,7 @@ SCOPE_DENYLIST: Final[tuple[str, ...]] = (
 )
 
 # hard ceiling on select-expression recursion depth. a `**` include glob is
-# unbounded by design, so it recurses to this cap; it is also a backstop against
+# unbounded by design and recurses to this cap, which is also a backstop against
 # a self-referential scope the recurseForDerivations = false check fails to catch
 MAX_RECURSE_DEPTH: Final[int] = 12
 
@@ -145,9 +145,9 @@ class Rules:
     systems: tuple[str, ...]
     include: tuple[str, ...]
     exclude: tuple[str, ...]
-    # binary caches checked for an attribute's outputs before building it; a set
-    # so duplicates collapse. `load` always folds in the official cache. An
-    # attribute already in any of these is skipped rather than built and pushed.
+    # binary caches checked for an attribute's outputs before building it, a set
+    # to collapse duplicates. `load` always folds in the official cache. an
+    # attribute already in any of these is skipped rather than built and pushed
     substituters: frozenset[str] = frozenset()
     # substituter public keys
     trusted_public_keys: frozenset[str] = frozenset()

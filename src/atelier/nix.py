@@ -237,14 +237,14 @@ def to_job(obj: dict[str, Any], flake: str = ".") -> Job:
 def clean_error(error: str) -> str:
     """Collapse a nix eval error to a single readable line.
 
-    Nix wraps the actionable message in assert boilerplate, so keep the text
+    Nix wraps the meaningful message in assert boilerplate, so keep the text
     after the last `error:` marker where the real reason lives.
     """
     flat = " ".join(error.split())
     parts = flat.split("error:")
     message = f"error: {parts[-1].strip()}" if len(parts) > 1 else flat
     # neutralise github workflow-command markers in attacker controlled text
-    # so a crafted eval error cannot spoof annotations when printed in a cell;
+    # so a crafted eval error cannot spoof annotations when printed in a cell.
     # collapse every run of colons since a lone replace leaves "::" on odd runs
     return re.sub(r":{2,}", ":", message.strip())[:400]
 
