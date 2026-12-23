@@ -62,6 +62,7 @@ Known limitations:
 | `substituters`        | list of strings | `[]`                                      | extra caches checked before building                     |
 | `trusted-public-keys` | list of strings | `[]`                                      | public keys for `substituters`                           |
 | `root`                | string          | `"."`                                     | directory holding `flake.nix`, relative to the repo root |
+| `settings`            | table of globs  | `{}`                                      | runner and disk reclaim per attribute, see below         |
 
 ### Flake in a repository subdirectory
 
@@ -91,14 +92,16 @@ builds, since another runner could not substitute it.
 
 ### Supported systems
 
-Only three systems are supported, each mapped to a GitHub-hosted runner. A
-system listed in `systems` that is not one of these is skipped with a warning.
+Only three systems are supported, each mapped to a GitHub-hosted runner and a
+default reclaim level. A system listed in `systems` that is not one of these is
+skipped with a warning. [Execution settings](#execution-settings) can change
+both per attribute.
 
-| system           | runner             |
-| ---------------- | ------------------ |
-| `x86_64-linux`   | `ubuntu-24.04`     |
-| `aarch64-linux`  | `ubuntu-24.04-arm` |
-| `aarch64-darwin` | `macos-latest`     |
+| system           | runner             | reclaim   |
+| ---------------- | ------------------ | --------- |
+| `x86_64-linux`   | `ubuntu-24.04`     | `rampage` |
+| `aarch64-linux`  | `ubuntu-24.04-arm` | `rampage` |
+| `aarch64-darwin` | `macos-latest`     | `purge`   |
 
 ### Matching
 
@@ -157,6 +160,119 @@ exclude = [
   "legacyPackages.*.rocqPackages.**",  # a scope and everything below it
 ]
 ```
+
+### Execution settings
+
+The optional `[settings]` table maps attribute globs, matched like `include` and
+`exclude` against the full attribute path, to how a build cell runs. Quote every
+pattern as one key, since TOML reads unquoted dots as nested tables.
+
+```toml
+[settings]
+"packages.*.*" = { reclaim = "off" }
+"legacyPackages.*-linux.**" = { reclaim = "holster" }
+"checks.*-linux.go-test" = { reclaim = "holster" }
+"checks.x86_64-linux.integration-*" = { reclaim = "rampage" }
+"packages.x86_64-linux.example" = { runner = "blacksmith-4vcpu-ubuntu-2404", reclaim = "off" }
+```
+
+| field     | type   | default                                                       |
+| --------- | ------ | ------------------------------------------------------------- |
+| `runner`  | string | the system's standard runner                                  |
+| `reclaim` | level  | the system's level on its standard runner, `off` on any other |
+
+Settings decide where and how a cell runs, never what builds. Inclusion,
+exclusion, pruning before evaluation, deduplication, cache skips, the `attr` and
+system inputs and skipped checks behave exactly as without them. Settings apply
+to attributes that evaluated, were selected and are not cached. An evaluation
+failure cell keeps its standard runner and only reports the error.
+
+Each field resolves on its own, which lets one pattern set the runner and
+another the reclaim level of the same attribute:
+
+1. A pattern without glob characters (`*`, `?`, `[`, `]`) is literal and applies
+   to that exact attribute path only. A field it sets wins over every glob.
+2. Otherwise every matching glob that sets the field must set the same value.
+   Globs carry no precedence among themselves: make overlapping globs agree, or
+   settle the attribute with a literal. A `**` segment also matches zero
+   segments, which means `legacyPackages.*.*.**` matches the top level
+   `legacyPackages.x86_64-linux.caddy` as well as every nested attribute.
+3. A field nothing sets takes its default from the table above.
+
+The order of the table in the file never matters. Discovery fails before
+dispatching any build, and Gate with it, on a setting with an unknown field, a
+wrong type, an empty runner or an unknown level, on globs that disagree, on a
+level the attribute's system lacks and on an unauthorized runner. Each problem
+becomes its own error annotation naming the attribute and the field, plus each
+pattern and value for a conflict. A cached or skipped attribute is checked only
+once it needs building.
+
+#### Reclaim levels
+
+| level     | systems | effect                                                                          |
+| --------- | ------- | ------------------------------------------------------------------------------- |
+| `off`     | all     | no cleanup                                                                      |
+| `holster` | Linux   | nothing-but-nix holster, prepares `/nix` from free space without purging        |
+| `carve`   | Linux   | nothing-but-nix carve                                                           |
+| `cleave`  | Linux   | nothing-but-nix cleave                                                          |
+| `rampage` | Linux   | nothing-but-nix rampage, the default on the standard Linux runners              |
+| `purge`   | Darwin  | removes Xcode, simulators, toolchains and caches, the default on `macos-latest` |
+
+The Linux levels are
+[nothing-but-nix](https://github.com/wimpysworld/nothing-but-nix)'s hatchet
+protocols, run to completion before Nix is installed. `purge` is Atelier's own
+macOS cleanup, which keeps deleting in the background while the build runs. A
+Linux level on Darwin and `purge` on Linux are rejected. Discovery never
+reclaims. The composite action checks the level once more and fails the cell on
+any other value, which keeps an unknown value from ever reaching
+nothing-but-nix. Calling the action directly requires its `reclaim` input set to
+one of these levels.
+
+#### Custom runners
+
+`runner` names one GitHub Actions runner label, used verbatim as the cell's
+`runs-on`. Atelier knows nothing about the provider behind it. Any label other
+than the system's standard runner must be authorized for that system by the
+`ATELIER_RUNNERS` repository or organization variable (**Settings -> Secrets and
+variables -> Actions -> Variables**), a JSON object mapping a system to its
+labels:
+
+```json
+{ "x86_64-linux": ["blacksmith-4vcpu-ubuntu-2404"] }
+```
+
+`atelier.toml` comes from the commit under test, and any pull request can edit
+it. A pull request cannot change the variable, which means routing a cell to a
+custom runner always takes someone with access to the repository settings. A
+label authorized for one system never carries another system's cells, and the
+composite action fails a cell whose runner OS and architecture do not match its
+system.
+
+GitHub does not pass variables to workflows triggered by pull requests from
+forks. Atelier therefore builds every fork pull request cell on its system's
+standard runner, ignoring `runner` settings, and prints a notice with the number
+of cells moved. An explicit `reclaim` still applies there, and an unset one
+takes the standard runner's default.
+
+Before authorizing a label, check that its runners meet these requirements:
+
+- One fresh machine per job. Atelier does not support persistent self-hosted
+  runners. Setup changes a kernel sysctl, the destructive levels delete
+  preinstalled software, `/etc/nix/nix.conf` receives the job's GitHub token,
+  cache tools land in the user profile, and a shared Nix store would let a later
+  job push paths an earlier job left behind.
+- What the GitHub-hosted images provide: passwordless `sudo`, `bash`, `python3`
+  3.12 or newer, systemd on Linux, and no preinstalled `/nix`. Every level other
+  than `off` runs nothing-but-nix, which fails on an image other than Ubuntu and
+  skips itself without loop devices. A custom runner therefore defaults to
+  `off`. Set a destructive level only where the image is discarded after the
+  job.
+- Access from your repository through the runner's group. Atelier cannot check
+  this, and a cell whose label no runner serves waits in the queue until
+  GitHub's 24 hour limit cancels it.
+- Trust in the operator, who sees what the cell sees: the checkout, the job's
+  `GITHUB_TOKEN`, the OIDC tokens the cell can mint, and the cache secrets you
+  map.
 
 ## Binary cache
 
