@@ -54,3 +54,9 @@ def test_every_push_and_skip_step_is_guarded_against_other_repositories() -> Non
     assert f"post-build-hook: ${{{{ inputs.push && inputs.push-command == '' && {_SAME_REPO}" in build
     for condition in guarded:
         assert _SAME_REPO in condition, condition
+
+
+def test_only_pull_request_runs_cancel_the_run_in_progress() -> None:
+    # a default branch run cancelled mid-push loses its closure sweep
+    text = _workflow("discover.yaml")
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text

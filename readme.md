@@ -369,8 +369,10 @@ backend as they appear. After the build, a final drain re-pushes the full set
 plus the finished outputs' closure, so substituted dependencies missing from
 your cache still land there. A failed build pushes the paths it built before
 failing, and a cancelled or timed-out run keeps whatever was uploaded before the
-kill. A newer run on the same ref cancels the one in progress, on the default
-branch too.
+kill. A newer push to a pull request cancels its run in progress. Other runs on
+the same ref wait for the one in progress instead, which lets a default branch
+commit finish its builds and its push, and GitHub keeps only the newest waiting
+run.
 
 ## Use it in your repo
 

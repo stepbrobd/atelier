@@ -89,9 +89,12 @@ on:
 permissions:
   contents: read
 
+# a newer push to a pull request supersedes the run in progress. any other run
+# waits for it instead, which lets a default branch commit finish its builds and
+# its cache push. github keeps one waiting run per group and cancels older ones
 concurrency:
   group: atelier-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   Discover:
