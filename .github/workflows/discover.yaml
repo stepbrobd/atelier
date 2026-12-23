@@ -137,11 +137,12 @@ jobs:
           # config toplevel evals from OOM-killing the whole runner
           WORKERS: ${{ inputs.workers }}
           # custom runner labels each system may use, from a repository or
-          # organization variable rather than an input or the rule file. no
-          # pull request can change it, and github withholds it from fork
-          # pull requests, whose cells always build on the standard runners
+          # organization variable rather than an input or the rule file, which
+          # keeps them out of a pull request's reach. a pull request from
+          # another repository always builds on the standard runners, and so
+          # does one whose head repository is gone
           RUNNERS: ${{ vars.ATELIER_RUNNERS }}
-          FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+          FORK: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository) && 'true' || 'false' }}
           ON_X8664_LINUX: ${{ inputs.x86_64-linux }}
           ON_AARCH64_LINUX: ${{ inputs.aarch64-linux }}
           ON_AARCH64_DARWIN: ${{ inputs.aarch64-darwin }}
@@ -218,7 +219,7 @@ jobs:
 
   Skip:
     needs: Discover
-    if: ${{ needs.Discover.outputs.skipped != '' && needs.Discover.outputs.skipped != '[]' && github.event.pull_request.head.repo.fork != true }}
+    if: ${{ needs.Discover.outputs.skipped != '' && needs.Discover.outputs.skipped != '[]' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -120,14 +120,14 @@ jobs:
           rules: ${{ inputs.rules }}
           pre-install: ${{ inputs.pre-install }}
           post-install: ${{ inputs.post-install }}
-          post-build-hook: ${{ inputs.push && inputs.push-command == '' && github.event.pull_request.head.repo.fork != true && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != '') }}
+          post-build-hook: ${{ inputs.push && inputs.push-command == '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != '') }}
 
       # the streamer runs as the runner user with the step env, which is what
       # keeps the secrets out of the root-run hook. it drains the spool the
       # hook fills and pushes while the build runs. its stdout lands in a log
       # file the final drain replays into the step log
       - name: Start Cache Streamer
-        if: ${{ inputs.push && inputs.push-command == '' && matrix.installable != '' && github.event.pull_request.head.repo.fork != true && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != '') }}
+        if: ${{ inputs.push && inputs.push-command == '' && matrix.installable != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != '') }}
         shell: bash
         env:
           ATTIC_SERVER: ${{ vars.ATTIC_SERVER }}
@@ -172,7 +172,7 @@ jobs:
       # env-passed and not interpolated into the run body so it cannot break
       # out of the run
       - name: Pre Push Hook
-        if: ${{ inputs.push && matrix.installable != '' && github.event.pull_request.head.repo.fork != true && inputs.pre-push != '' && (success() || (!cancelled() && steps.build.outcome == 'failure' && inputs.push-command == '' && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != ''))) }}
+        if: ${{ inputs.push && matrix.installable != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && inputs.pre-push != '' && (success() || (!cancelled() && steps.build.outcome == 'failure' && inputs.push-command == '' && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != ''))) }}
         shell: bash
         env:
           PRE_PUSH: ${{ inputs.pre-push }}
@@ -189,7 +189,7 @@ jobs:
           bash -c "${PRE_PUSH}"
 
       - name: Push To Cache
-        if: ${{ (success() || (!cancelled() && steps.build.outcome == 'failure')) && inputs.push && inputs.push-command == '' && matrix.installable != '' && github.event.pull_request.head.repo.fork != true && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != '') }}
+        if: ${{ (success() || (!cancelled() && steps.build.outcome == 'failure')) && inputs.push && inputs.push-command == '' && matrix.installable != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != '') }}
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
@@ -216,7 +216,7 @@ jobs:
       # out-paths, e.g. nix build "$INSTALLABLE^*" --no-link --print-out-paths;
       # the cache vars/secrets are exported too so a custom push can reuse them
       - name: Push To Cache (Custom)
-        if: ${{ inputs.push && inputs.push-command != '' && matrix.installable != '' && github.event.pull_request.head.repo.fork != true }}
+        if: ${{ inputs.push && inputs.push-command != '' && matrix.installable != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) }}
         shell: bash
         env:
           PUSH_COMMAND: ${{ inputs.push-command }}
@@ -233,7 +233,7 @@ jobs:
           bash -c "${PUSH_COMMAND}"
 
       - name: Post Push Hook
-        if: ${{ inputs.push && matrix.installable != '' && github.event.pull_request.head.repo.fork != true && inputs.post-push != '' && (success() || (!cancelled() && steps.build.outcome == 'failure' && inputs.push-command == '' && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != ''))) }}
+        if: ${{ inputs.push && matrix.installable != '' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && inputs.post-push != '' && (success() || (!cancelled() && steps.build.outcome == 'failure' && inputs.push-command == '' && ((vars.ATTIC_SERVER != '' && vars.ATTIC_CACHE != '') || vars.CACHIX_CACHE != '' || vars.NIKS3_SERVER != ''))) }}
         shell: bash
         env:
           POST_PUSH: ${{ inputs.post-push }}
