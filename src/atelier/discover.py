@@ -10,12 +10,12 @@ from atelier.rules import (
     excluded,
     include_max_depth,
     included,
-    included_below,
     matches,
     matches_below,
     prunable_excludes,
     resolve,
     split_path,
+    surfaces_below,
 )
 from atelier.types import (
     CONFIG_SETS,
@@ -105,8 +105,8 @@ def _selected(
 
     An error at an attribute set, such as a whole ``packages.<system>`` that
     fails to evaluate, hides every attribute below it. It is kept when an
-    include could match below it, so the failure surfaces instead of the set
-    vanishing from the run.
+    include could match below it something the excludes leave standing, so the
+    failure surfaces instead of the set vanishing from the run.
     """
     allowed = set(effective)
     seen: set[tuple[str, str]] = set()
@@ -118,7 +118,7 @@ def _selected(
             continue
         hides = job.error is not None
         if excluded(job.path, rules) or not (
-            included(job.path, rules) or (hides and included_below(job.path, rules))
+            included(job.path, rules) or (hides and surfaces_below(job.path, rules))
         ):
             continue
         if only is not None and not (

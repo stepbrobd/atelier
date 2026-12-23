@@ -686,11 +686,12 @@ def test_error_at_a_set_root_respects_excludes_and_attr(
         {"attrPath": ["checks.aarch64-linux"], "error": "error: checks broke"},
     ]
     monkeypatch.setattr(nix, "evaluate", lambda *_args, **_kwargs: objects)
-    # an exclude covering the whole subtree drops the error with it
-    rules = _rules(exclude=("packages.*.**",))
-    chunks, _skipped = discover(rules, [], None, 2)
-    labels = [c["label"] for chunk in chunks for c in json.loads(chunk.cells)["include"]]
-    assert labels == ["checks.aarch64-linux"]
+    # an exclude covering the whole subtree drops the error with it, however
+    # it is spelled
+    for exclude in ("packages.*.**", "packages.x86_64-linux.*", "packages.*"):
+        chunks, _skipped = discover(_rules(exclude=(exclude,)), [], None, 2)
+        cells = [c for chunk in chunks for c in json.loads(chunk.cells)["include"]]
+        assert [c["label"] for c in cells] == ["checks.aarch64-linux"], exclude
     # an --attr glob that could select below the failed set keeps it
     chunks, _skipped = discover(_rules(), [], "packages.*.hello", 2)
     labels = [c["label"] for chunk in chunks for c in json.loads(chunk.cells)["include"]]

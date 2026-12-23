@@ -147,9 +147,10 @@ the build matrix but still evaluates it. Broken and unsupported-platform
 attributes are detected from their eval error and reported as a skipped check
 rather than a build failure. An attribute set that fails to evaluate as a whole,
 such as a broken `packages.<system>`, becomes a failure cell named after the set
-whenever an include could select something inside it. Each exclude pattern is
-reported as its own skipped check, `Excluded by rule`. A pull request from
-another repository posts no skipped checks, since its token cannot write them.
+whenever an include could select something inside it that no exclude drops. Each
+exclude pattern is reported as its own skipped check, `Excluded by rule`. A pull
+request from another repository posts no skipped checks, since its token cannot
+write them.
 
 ### Example
 

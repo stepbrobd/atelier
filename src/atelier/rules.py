@@ -237,29 +237,78 @@ def matches(pattern: str, path: str) -> bool:
     return _match_segments(split_path(pattern), split_path(path))
 
 
-def _match_below(pat: list[str], seg: list[str]) -> bool:
-    """Match glob segments against path segments plus at least one more segment.
+def _tails(pat: list[str], seg: list[str]) -> list[list[str]]:
+    """The pattern tails left once `pat` has matched every segment of `seg`.
 
-    Once the path runs out, any remaining glob segment can match some further
-    segment, so the answer is whether glob segments remain.
+    A tail is what the pattern still asks of the segments past `seg`. An empty
+    tail means the pattern matches `seg` itself, and no tail at all means it
+    matches neither `seg` nor anything below it. A ``**`` can stop at any
+    point, which can leave several tails.
     """
-    if not seg:
-        return bool(pat)
-    if not pat:
-        return False
-    head, *rest = pat
-    if head == "**":
-        return _match_below(rest, seg) or _match_below(pat, seg[1:])
-    return fnmatch.fnmatchcase(seg[0], head) and _match_below(rest, seg[1:])
+
+    def skip(positions: set[int]) -> set[int]:
+        # a ** may also match zero segments, so each one can be stepped over
+        out: set[int] = set()
+        stack = list(positions)
+        while stack:
+            pos = stack.pop()
+            if pos not in out:
+                out.add(pos)
+                if pos < len(pat) and pat[pos] == "**":
+                    stack.append(pos + 1)
+        return out
+
+    current = skip({0})
+    for name in seg:
+        advanced: set[int] = set()
+        for pos in current:
+            if pos < len(pat) and pat[pos] == "**":
+                advanced.add(pos)
+            elif pos < len(pat) and fnmatch.fnmatchcase(name, pat[pos]):
+                advanced.add(pos + 1)
+        current = skip(advanced)
+    return [pat[pos:] for pos in sorted(current)]
+
+
+def _spans_any_name(tail: list[str]) -> bool:
+    """True when the tail matches every one-segment path."""
+    names = [segment for segment in tail if segment != "**"]
+    if not names:
+        return bool(tail)
+    return len(names) == 1 and set(names[0]) == {"*"}
+
+
+def _literal(tail: list[str]) -> bool:
+    return all(segment != "**" and _GLOB_CHARS.isdisjoint(segment) for segment in tail)
 
 
 def matches_below(pattern: str, path: str) -> bool:
-    """True when the glob can match some attribute path strictly below `path`.
+    """True when the glob can match some attribute path strictly below `path`."""
+    return any(_tails(split_path(pattern), split_path(path)))
 
-    An evaluation error at an attribute set hides every attribute under it, and
-    such an error matters to any include that could select one of them.
+
+def surfaces_below(path: str, rules: Rules) -> bool:
+    """True when an error at `path` hides an attribute the rules would build.
+
+    An evaluation error at an attribute set hides every attribute under it. The
+    error matters when an include can match below `path` by a tail the
+    excludes leave standing. Excludes drop every child of `path` when one of
+    them spans any single name past it, and they drop a literal tail they
+    match. A tail they drop only together, spread over several globs, still
+    counts as standing.
     """
-    return _match_below(split_path(pattern), split_path(path))
+    segments = split_path(path)
+    if any(
+        _spans_any_name(tail)
+        for pattern in rules.exclude
+        for tail in _tails(split_path(pattern), segments)
+    ):
+        return False
+    return any(
+        tail and not (_literal(tail) and excluded(join_path([*segments, *tail]), rules))
+        for pattern in rules.include
+        for tail in _tails(split_path(pattern), segments)
+    )
 
 
 def include_max_depth(rules: Rules) -> int:
@@ -280,11 +329,6 @@ def include_max_depth(rules: Rules) -> int:
 def included(path: str, rules: Rules) -> bool:
     """True when `path` matches any include glob."""
     return any(matches(pattern, path) for pattern in rules.include)
-
-
-def included_below(path: str, rules: Rules) -> bool:
-    """True when any include glob can match an attribute strictly below `path`."""
-    return any(matches_below(pattern, path) for pattern in rules.include)
 
 
 def excluded(path: str, rules: Rules) -> bool:

@@ -17,6 +17,7 @@ from atelier.rules import (
     prunable_excludes,
     resolve,
     split_path,
+    surfaces_below,
 )
 from atelier.types import (
     DEFAULT_INCLUDE,
@@ -695,3 +696,35 @@ def test_runner_labels_reject_whitespace_and_control_characters(
     toml = json.dumps(label)
     with pytest.raises(ConfigError, match="surrounding whitespace or control"):
         load(_write(tmp_path, f'[settings]\n"packages.*.*" = {{ runner = {toml} }}\n'))
+
+
+@pytest.mark.parametrize(
+    ("path", "include", "exclude", "surfaces"),
+    [
+        # every spelling that drops all of a set's children drops its error
+        ("checks.aarch64-linux", "checks.*.*", "checks.aarch64-linux.*", False),
+        ("checks.aarch64-linux", "checks.*.*", "checks.*-linux.*", False),
+        ("checks.aarch64-linux", "checks.*.*", "checks.aarch64-linux.**", False),
+        ("checks.aarch64-linux", "checks.*.*", "checks.aarch64-linux.foo", True),
+        # a literal tail the excludes drop leaves nothing hidden
+        ("packages.aarch64-linux", "packages.*.hello", "packages.aarch64-linux.hello", False),
+        ("packages.aarch64-linux", "packages.*.hello", "packages.x86_64-linux.hello", True),
+        ("legacyPackages.aarch64-linux", "legacyPackages.*.scope.a", "legacyPackages.*.scope", False),
+        ("legacyPackages.aarch64-linux.scope", "legacyPackages.*.**", "legacyPackages.*.scope.a", True),
+        ("devShells.aarch64-linux", "packages.*.*", "devShells.*.*", False),
+    ],
+)
+def test_surfaces_below_weighs_includes_against_excludes(
+    path: str, include: str, exclude: str, surfaces: bool
+) -> None:
+    rules = Rules(systems=(), include=(include,), exclude=(exclude,))
+    assert surfaces_below(path, rules) is surfaces
+
+
+def test_surfaces_below_needs_every_include_covered() -> None:
+    rules = Rules(
+        systems=(),
+        include=("packages.*.hello", "packages.*.other"),
+        exclude=("packages.aarch64-linux.hello",),
+    )
+    assert surfaces_below("packages.aarch64-linux", rules)
